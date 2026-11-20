@@ -1,5 +1,5 @@
-// 홈 질문창 → 상담/이미지 화면으로 질문을 넘기는 메모리 전달용 저장소.
-// URL·localStorage에 남기지 않고(개인정보 최소화), 한 번 읽으면 비운다.
+// 홈의 이미지 첨부를 StrictMode에서도 /image에 전달하는 메모리 캐시.
+// 상담 텍스트는 chat-store에서 별도로 전달한다.
 type PendingAsk = { question: string; imageName?: string; image?: File }
 
 let pending: PendingAsk | null = null
@@ -16,4 +16,9 @@ export function takePendingAsk(key: string): PendingAsk | null {
   readByKey = { key, value: pending }
   pending = null
   return readByKey.value
+}
+
+export function clearPendingAsk() {
+  pending = null
+  readByKey = null
 }

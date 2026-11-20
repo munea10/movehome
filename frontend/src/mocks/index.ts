@@ -1,3 +1,5 @@
+import { isMockEnabledFor } from '@/api/mock-config'
+
 /**
  * MSW 시작. 기능 단위 전환:
  * - VITE_USE_MOCK=false            → MSW를 켜지 않음(전부 실제 API)
@@ -9,9 +11,8 @@ export async function enableMocking() {
     import('msw/browser'),
     import('./handlers'),
   ])
-  const disabled = (import.meta.env.VITE_MOCK_DISABLE ?? '').split(',').map((s: string) => s.trim())
   const handlers = Object.entries(handlerGroups)
-    .filter(([name]) => !disabled.includes(name))
+    .filter(([name]) => isMockEnabledFor(name))
     .flatMap(([, h]) => h)
   await setupWorker(...handlers).start({
     onUnhandledFrame: 'bypass',

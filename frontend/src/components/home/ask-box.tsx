@@ -3,10 +3,10 @@ import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
+import { MAX_QUESTION, stageHomeQuestion } from '@/lib/chat-store'
 import { cn } from '@/lib/cn'
 import { setPendingAsk } from '@/lib/pending-ask'
 
-export const MAX_QUESTION = 500 // FR-001
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // FR-012
 const IMAGE_TYPES = ['image/jpeg', 'image/png']
 
@@ -56,7 +56,11 @@ export function AskBox() {
     e.preventDefault()
     if (tooLong) return setError(`질문은 ${MAX_QUESTION}자 이내로 입력해 주세요.`)
     if (!canSubmit) return setError('질문을 입력하거나 사진을 첨부해 주세요.')
-    setPendingAsk({ question: text.trim(), image: image ?? undefined, imageName: image?.name })
+    if (image) {
+      setPendingAsk({ question: text.trim(), image, imageName: image.name })
+    } else if (!stageHomeQuestion(text)) {
+      return
+    }
     navigate(image ? ROUTES.image.path : ROUTES.chat.path)
   }
 
@@ -76,6 +80,7 @@ export function AskBox() {
         <textarea
           id={inputId}
           rows={2}
+          autoComplete="off"
           value={text}
           onChange={(e) => {
             setText(e.target.value)
