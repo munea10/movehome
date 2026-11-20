@@ -1,28 +1,149 @@
-// 공통 요청 함수. 실제 FastAPI 연결 시 VITE_API_BASE_URL만 지정하면 된다.
+import { ApiError, fallbackMessage, toApiErrorCode } from './errors'
+
+export { ApiError } from './errors'
+
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 
-/** VITE_USE_MOCK=false 로 실행하면 실제 API를 호출한다(기본값: Mock). */
-export const USE_MOCK = import.meta.env.VITE_USE_MOCK !== 'false'
+// 백엔드의 외부 API 재시도(NFR-002·AI-REQ-02)와 별개인 프론트 요청 제한 시간.
+export const REQUEST_TIMEOUT_MS = { default: 15_000, text: 35_000, image: 45_000 } as const
 
-export class ApiError extends Error {
-  status: number
-  code: string
-  retryable: boolean
-  constructor(status: number, code: string, message: string, retryable = false) {
-    super(message)
-    this.status = status
-    this.code = code
-    this.retryable = retryable
+export type RequestOptions = {
+  signal?: AbortSignal
+  timeoutMs?: number
+}
+
+type JsonOptions = RequestOptions & {
+  validate?: (body: unknown) => boolean
+  responseType?: 'json'
+}
+
+type NoContentOptions = RequestOptions & { responseType: 'no-content' }
+type Body = { json: unknown } | { form: FormData } | undefined
+
+let mockReady: Promise<void> | undefined
+
+async function waitForMocking(signal: AbortSignal) {
+  signal.throwIfAborted()
+  mockReady ??= import('../mocks')
+    .then(({ enableMocking }) => enableMocking())
+    .catch(() => {
+      // 이 페이지에서 초기화 실패를 유지해 후속 요청도 네트워크에 보내지 않는다.
+      throw new ApiError(0, 'MOCK_UNAVAILABLE', fallbackMessage('MOCK_UNAVAILABLE'))
+    })
+
+  const ready = mockReady
+  let abort: () => void = () => {}
+  try {
+    await new Promise<void>((resolve, reject) => {
+      abort = () => reject(signal.reason)
+      signal.addEventListener('abort', abort, { once: true })
+      ready.then(resolve, reject)
+    })
+  } finally {
+    signal.removeEventListener('abort', abort)
   }
 }
 
-export async function apiGet<T>(path: string, signal?: AbortSignal): Promise<T> {
-  const res = await fetch(`${API_BASE}${path}`, { credentials: 'include', signal })
-  if (!res.ok) {
-    const body = await res.json().catch(() => ({}))
-    throw new ApiError(res.status, body.code ?? 'UNKNOWN', body.message ?? '요청을 처리하지 못했어요.', body.retryable)
-  }
-  return res.json() as Promise<T>
+function invalidResponse(status: number) {
+  return new ApiError(status, 'INVALID_RESPONSE', fallbackMessage('INVALID_RESPONSE'))
 }
 
-export const mockDelay = (ms = 600) => new Promise((r) => setTimeout(r, ms))
+function readJson(response: Response, text: string): unknown {
+  const mediaType = response.headers.get('Content-Type')?.split(';')[0].trim().toLowerCase()
+  if (mediaType !== 'application/json' && !mediaType?.endsWith('+json')) {
+    throw invalidResponse(response.status)
+  }
+  try {
+    const payload: unknown = JSON.parse(text)
+    if (payload !== null) return payload
+  } catch {
+    // HTML, 빈 본문, 깨진 JSON 등은 응답 형식 오류로 처리한다.
+  }
+  throw invalidResponse(response.status)
+}
+
+async function request(
+  method: 'GET' | 'POST' | 'PUT',
+  path: string,
+  body: Body,
+  opts: JsonOptions | NoContentOptions = {},
+): Promise<unknown> {
+  const timeout = AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS.default)
+  const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout
+
+  const init: RequestInit = { method, credentials: 'include', signal }
+  if (body && 'json' in body) {
+    init.headers = { 'Content-Type': 'application/json' }
+    init.body = JSON.stringify(body.json)
+  } else if (body && 'form' in body) {
+    init.body = body.form // multipart boundary는 브라우저가 지정한다.
+  }
+
+  let response: Response | undefined
+  let text: string
+  try {
+    if (import.meta.env.VITE_USE_MOCK !== 'false') await waitForMocking(signal)
+    signal.throwIfAborted()
+    response = await fetch(`${API_BASE}${path}`, init)
+    text = await response.text()
+    signal.throwIfAborted()
+  } catch (error) {
+    const status = response?.status ?? 0
+    if (timeout.aborted && signal.reason === timeout.reason) {
+      throw new ApiError(status, 'CLIENT_TIMEOUT', fallbackMessage('CLIENT_TIMEOUT'), true)
+    }
+    if (signal.aborted || (error instanceof DOMException && error.name === 'AbortError')) {
+      throw new ApiError(status, 'ABORTED', fallbackMessage('ABORTED'))
+    }
+    if (error instanceof ApiError) throw error
+    throw new ApiError(status, 'NETWORK_ERROR', fallbackMessage('NETWORK_ERROR'), true)
+  }
+
+  if (response.ok && opts.responseType === 'no-content') {
+    if (response.status === 204) return undefined
+    throw invalidResponse(response.status)
+  }
+
+  const payload = readJson(response, text)
+  if (!response.ok) {
+    if (typeof payload !== 'object' || payload === null || Array.isArray(payload)) {
+      throw invalidResponse(response.status)
+    }
+    const { code, message, retryable } = payload as Record<string, unknown>
+    const errorCode = toApiErrorCode(code)
+    throw new ApiError(
+      response.status,
+      errorCode,
+      typeof message === 'string' && message.trim() ? message : fallbackMessage(errorCode),
+      retryable === true,
+    )
+  }
+  if (opts.responseType !== 'no-content' && opts.validate && !opts.validate(payload)) {
+    throw invalidResponse(response.status)
+  }
+  return payload
+}
+
+export const apiGet = <T>(path: string, opts?: JsonOptions) =>
+  request('GET', path, undefined, opts) as Promise<T>
+
+export const apiPost = <T>(path: string, json: unknown, opts?: JsonOptions) =>
+  request('POST', path, { json }, opts) as Promise<T>
+
+export function apiPut(path: string, json: unknown, opts: NoContentOptions): Promise<void>
+export function apiPut<T>(path: string, json: unknown, opts?: JsonOptions): Promise<T>
+export function apiPut(path: string, json: unknown, opts?: JsonOptions | NoContentOptions): Promise<unknown> {
+  return request('PUT', path, { json }, opts)
+}
+
+export const apiPostForm = <T>(path: string, form: FormData, opts?: JsonOptions) =>
+  request('POST', path, { form }, { ...opts, timeoutMs: opts?.timeoutMs ?? REQUEST_TIMEOUT_MS.image }) as Promise<T>
+
+/** 비민감 검색 파라미터용. 생활 조건은 POST 본문으로 전송한다. */
+export function qs(params: Record<string, string | number | undefined | null>): string {
+  const search = new URLSearchParams()
+  for (const [key, value] of Object.entries(params)) {
+    if (value !== undefined && value !== null && value !== '') search.set(key, String(value))
+  }
+  return search.size ? `?${search.toString()}` : ''
+}
