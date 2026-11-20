@@ -7,7 +7,7 @@ import { takePendingAsk } from '@/lib/pending-ask'
 /** 다음 단계에서 상세 구현할 화면의 기본 틀 */
 export function PlaceholderPage({ route }: { route: RouteInfo }) {
   const location = useLocation()
-  const pending = route.path === '/chat' || route.path === '/image' ? takePendingAsk(location.key) : null
+  const pending = route.path === '/image' ? takePendingAsk(location.key) : null
 
   return (
     <div className="mx-auto max-w-[1200px] px-5 py-12 md:px-8 md:py-16">

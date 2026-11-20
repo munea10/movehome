@@ -39,7 +39,7 @@ export function Header() {
 
         <Link to={ROUTES.chat.path} className={cn(buttonVariants({ size: 'sm' }), 'ml-auto hidden lg:inline-flex')}>
           <MessageSquarePlus aria-hidden className="size-4" />
-          새 상담 시작
+          상담 열기
         </Link>
 
         <button
@@ -75,7 +75,7 @@ export function Header() {
             ))}
           </ul>
           <Link to={ROUTES.chat.path} className={cn(buttonVariants({ size: 'lg' }), 'mt-5 w-full')}>
-            새 상담 시작
+            상담 열기
           </Link>
         </nav>
       )}

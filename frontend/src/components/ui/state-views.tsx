@@ -14,7 +14,9 @@ export function ErrorState({
   error,
   onRetry,
   retrying,
+  title = '정보를 불러오지 못했어요.',
 }: {
+  title?: string
   error?: unknown
   onRetry?: () => void
   retrying?: boolean
@@ -22,7 +24,7 @@ export function ErrorState({
   return (
     <div role="alert" className="flex flex-col items-start gap-3 rounded-card border border-coral/40 bg-coral-50 p-6">
       <AlertCircle aria-hidden className="size-6 text-coral-ink" />
-      <p className="font-semibold">정보를 불러오지 못했어요.</p>
+      <p className="font-semibold">{title}</p>
       <p className="text-sm text-ink-muted">
         {error ? errorMessage(error) : '잠시 후 다시 시도해 주세요.'} 다른 기능은 계속 이용할 수 있어요.
       </p>
