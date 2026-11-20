@@ -3,10 +3,10 @@ import { sendChat } from '@/api/chat'
 import { ApiError, fallbackMessage } from '@/api/errors'
 import type { ChatResponse } from '@/api/types'
 import { maskChatText } from './chat-privacy'
-import { clearPendingAsk } from './pending-ask'
+import { checkSession, expireSession, registerSessionPart, touchSession } from './session'
 
 export const MAX_QUESTION = 500 // FR-001
-export const IDLE_LIMIT_MS = 30 * 60 * 1000 // NFR-003
+export { IDLE_LIMIT_MS } from './session' // NFR-003: 상담과 생활 조건이 같은 정책을 쓴다.
 export const CONTEXT_TURNS = 5 // FR-005
 
 // 현재 상담 UI는 API의 구조화된 result를 사용하지 않는다.
@@ -34,8 +34,6 @@ let state: ChatState = { turns: [], draft: '', homeQuestions: [], notice: null, 
 let nextId = 1
 let incoming: HomeQuestion | undefined
 let inflight: AbortController | null = null
-let lastActivity = Date.now()
-let idleTimer: ReturnType<typeof setTimeout> | undefined
 const listeners = new Set<() => void>()
 
 export const getChatState = () => state
@@ -59,33 +57,15 @@ function hasSessionData() {
   return state.turns.length > 0 || state.draft !== '' || state.homeQuestions.length > 0 || incoming !== undefined
 }
 
-function scheduleIdleCheck() {
-  clearTimeout(idleTimer)
-  if (hasSessionData()) {
-    idleTimer = setTimeout(checkChatIdle, Math.max(0, lastActivity + IDLE_LIMIT_MS - Date.now()))
-  }
-}
-
+/** 세션 만료를 확인한다. 이 상담에 지울 데이터가 있었고 실제로 지웠을 때만 true. */
 export function checkChatIdle(): boolean {
-  if (hasSessionData() && Date.now() - lastActivity >= IDLE_LIMIT_MS) {
-    resetChat('idle')
-    return true
-  }
-  scheduleIdleCheck()
-  return false
+  const had = hasSessionData()
+  return checkSession() && had
 }
 
-function recordActivity() {
-  lastActivity = Date.now()
-  scheduleIdleCheck()
-}
-
-if (typeof document !== 'undefined') {
-  document.addEventListener('visibilitychange', () => {
-    if (document.visibilityState === 'visible') checkChatIdle()
-  })
-  window.addEventListener('pageshow', checkChatIdle)
-}
+const recordActivity = touchSession
+const unregister = registerSessionPart({ hasData: hasSessionData, expire: clearChat })
+import.meta.hot?.dispose(unregister)
 
 export function validateQuestion(text: string): 'empty' | 'too-long' | null {
   if (text.length > MAX_QUESTION) return 'too-long'
@@ -124,6 +104,7 @@ export function dismissHomeQuestion(id: number) {
 
 export function askChat(text: string, from: 'draft' | 'suggestion' = 'suggestion'): boolean {
   if (checkChatIdle() || inflight || validateQuestion(text)) return false
+  if (from === 'draft' && state.draft !== text) return false
   const turn: Turn = { id: nextId++, query: maskChatText(text.trim()), status: 'pending' }
   startTurn(turn, {
     ...state,
@@ -193,7 +174,7 @@ async function run(turn: Turn, controller: AbortController) {
     if (inflight !== controller || checkChatIdle()) return
     const failure = safeError(error)
     if (failure.code === 'SESSION_EXPIRED') {
-      resetChat('session-expired')
+      expireSession('session-expired')
       return
     }
     updateTurn(turn.id, { status: 'error', error: failure })
@@ -202,14 +183,18 @@ async function run(turn: Turn, controller: AbortController) {
   }
 }
 
-export function resetChat(notice: ChatNotice = null) {
+function clearChat(notice: ChatNotice) {
   const controller = inflight
   inflight = null
   controller?.abort()
-  clearTimeout(idleTimer)
   incoming = undefined
-  clearPendingAsk()
   setState({ turns: [], draft: '', homeQuestions: [], notice, revision: state.revision + 1 })
+}
+
+export function resetChat() {
+  if (checkSession() || !hasSessionData()) return
+  clearChat(null)
+  touchSession()
 }
 
 /** FR-005 준비. 전송 방식 합의 전에는 API 본문에 추가하지 않는다. */
