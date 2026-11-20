@@ -1,0 +1,86 @@
+@import 'tailwindcss';
+
+/*
+ * 무브홈 디자인 토큰
+ * - 확정 팔레트: Dusty Blue #81A6C6, Light Blue #AACDDC, Lavender #9FA0FF, Coral #FF7171,
+ *   White #FFFFFF, Deep Slate #243746, Deep Blue #355B79, Sand #F3E3D0(저비중), Taupe #D2C4B4(저비중)
+ * - 사용 금지: Soft Mint #D5E8E6, Warm Cream #FFF3E3 및 유사 계열
+ * - 파스텔(dusty/light/lavender/coral) 위 텍스트는 흰색 금지 → ink(딥 슬레이트) 사용
+ * - *-ink 토큰은 흰 배경 위 텍스트용으로 명암비 4.5:1 이상이 되도록 어둡게 조정한 파생색
+ */
+@theme {
+  --font-sans: 'Pretendard Variable', Pretendard, -apple-system, BlinkMacSystemFont, system-ui,
+    'Apple SD Gothic Neo', 'Noto Sans KR', sans-serif;
+
+  --color-ink: #243746;
+  --color-ink-muted: #4f6273;
+  --color-ink-subtle: #6a7b8a;
+
+  --color-brand: #355b79;
+  --color-brand-hover: #2b4b64;
+  --color-dusty: #81a6c6;
+  --color-sky: #aacddc;
+  --color-sky-50: #f2f7fa;
+  --color-sky-100: #e4eff5;
+
+  --color-lavender: #9fa0ff;
+  --color-lavender-50: #f3f3ff;
+  --color-lavender-100: #e6e6ff;
+  --color-lavender-ink: #4f50c4;
+
+  --color-coral: #ff7171;
+  --color-coral-50: #fff0f0;
+  --color-coral-ink: #c23a42;
+
+  --color-sand: #f3e3d0;
+  --color-taupe: #d2c4b4;
+  --color-sand-ink: #6b5a46;
+
+  --color-surface: #ffffff;
+  --color-canvas: #f6f8fb;
+  --color-line: #e3e9ef;
+  --color-line-strong: #cbd6e0;
+
+  --radius-card: 1.25rem;
+  --radius-control: 0.875rem;
+
+  --shadow-soft: 0 1px 2px rgb(36 55 70 / 0.04), 0 8px 24px rgb(36 55 70 / 0.06);
+  --shadow-lift: 0 2px 4px rgb(36 55 70 / 0.05), 0 18px 40px rgb(53 91 121 / 0.12);
+}
+
+@layer base {
+  html {
+    -webkit-text-size-adjust: 100%;
+  }
+  body {
+    @apply bg-surface text-ink font-sans antialiased;
+    word-break: keep-all;
+  }
+  :focus-visible {
+    outline: 3px solid var(--color-lavender);
+    outline-offset: 2px;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
+}
+
+@keyframes fade-up {
+  from {
+    opacity: 0;
+    transform: translateY(8px);
+  }
+  to {
+    opacity: 1;
+    transform: none;
+  }
+}
+.animate-fade-up {
+  animation: fade-up 0.5s ease-out both;
+}

@@ -1,0 +1,51 @@
+import { Link } from 'react-router-dom'
+import { ROUTES } from '@/app/routes'
+import { Logo } from './logo'
+
+const PLANNED_SOURCES = [
+  '행정안전부 · 대한민국 공공서비스(혜택) 정보',
+  '국토교통부 · 아파트 전월세 실거래가',
+  '부산교통공사 · 도시철도 역정보',
+  '행정안전부 · 생활쓰레기 배출정보',
+  '교육부 NEIS · 학교기본정보',
+  '카카오맵 · 지도 표시',
+]
+
+export function Footer() {
+  return (
+    <footer className="mt-auto border-t border-line bg-canvas">
+      <div className="mx-auto grid max-w-[1200px] gap-10 px-5 py-12 md:grid-cols-[1.2fr_1fr_0.8fr] md:px-8">
+        <div className="space-y-4">
+          <Logo />
+          <p className="max-w-sm text-sm leading-relaxed text-ink-muted">
+            부산으로 이사하는 분들을 위해 공공데이터를 근거로 정착 정보를 안내하는 서비스예요. 회원가입 없이 이용할 수 있어요.
+          </p>
+          <p className="inline-block rounded-lg border border-taupe bg-sand px-3 py-2 text-xs font-medium text-sand-ink">
+            현재는 프론트엔드 프로토타입으로, 실제 공공데이터와 AI가 아직 연결되지 않았어요.
+          </p>
+        </div>
+
+        <div>
+          <h2 className="text-sm font-bold text-ink">사용 예정 데이터</h2>
+          <ul className="mt-3 space-y-1.5 text-sm text-ink-muted">
+            {PLANNED_SOURCES.map((s) => (
+              <li key={s}>{s}</li>
+            ))}
+          </ul>
+        </div>
+
+        <div>
+          <h2 className="text-sm font-bold text-ink">서비스 안내</h2>
+          <ul className="mt-3 space-y-1.5 text-sm">
+            <li><Link className="text-ink-muted hover:text-brand hover:underline" to={ROUTES.dataSources.path}>데이터 출처·이용 조건</Link></li>
+            <li><Link className="text-ink-muted hover:text-brand hover:underline" to={ROUTES.dataSources.path + '#licenses'}>오픈소스 라이선스</Link></li>
+          </ul>
+          <p className="mt-6 text-xs leading-relaxed text-ink-subtle">
+            안내 정보는 각 기관의 데이터 기준일 기준이며 실제와 다를 수 있어요. 혜택 자격은 소관 기관에서 최종 확인해 주세요.
+          </p>
+        </div>
+      </div>
+      <div className="border-t border-line py-5 text-center text-xs text-ink-subtle">© 2026 무브홈 · 소프트웨어공학 4팀</div>
+    </footer>
+  )
+}

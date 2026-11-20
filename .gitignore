@@ -1,0 +1,42 @@
+# macOS / Windows
+.DS_Store
+Thumbs.db
+
+# Frontend
+node_modules/
+dist/
+dist-ssr/
+coverage/
+
+# Python / Backend
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+
+# Secrets
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Database / Vector DB
+*.db
+*.sqlite
+*.sqlite3
+chroma_db/
+pgdata/
+
+# Logs
+logs/
+*.log
+
+# IDE
+.vscode/
+.idea/
+
+# AI local settings
+.claude/settings.local.json
