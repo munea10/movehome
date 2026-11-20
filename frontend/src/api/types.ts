@@ -1,44 +1,132 @@
-// API 응답 타입. FastAPI(Pydantic) 모델과 1:1로 맞춘다. 단위: 금액=만원, 거리=m, 날짜=ISO 8601.
+// API 계약 타입(docs/API_CONTRACT.md 제안 초안 기준, 팀 합의 전). 단위: 금액=만원, 거리=m, 날짜=ISO 8601.
 
 export type Source = {
   title: string
   provider: string
+  /** 원문 링크. 실제 근거 기반 답변에는 유효한 링크가 최소 하나 있어야 한다(FR-004). */
   url: string | null
+  /** 알 수 없으면 null. 임의로 만들지 않는다. */
   baseDate: string | null
 }
 
-export type DistrictLevel = 'city' | 'district'
+/** 개발용 Mock 응답에만 붙는 표시. 실제 백엔드는 생략하거나 false. */
+export type MockMeta = { isMock?: boolean }
 
-export type NeighborhoodPreview = {
+/** 정해진 구·군/가구/연령/시설 코드값은 미확정이라 우선 문자열로 둔다. */
+export type Code = string
+
+export type LatLng = { lat: number; lng: number }
+
+// ── 생활 조건 / 동네 추천 (FR-006~008) ─────────────────────────
+export type LivingConditions = {
+  workLocation: string
+  householdType: Code
+  housingType: Code
+  /** 만원. 제한 없음은 null */
+  budget: { depositMax: number | null; monthlyRentMax: number | null }
+  facilities: Code[]
+  ageGroup?: Code
+  district?: Code
+}
+
+export type Neighborhood = {
   id: string
   rank: number
   name: string
   district: string
+  center: LatLng
+  /** 추천 이유 1문장 이상 */
   reason: string
-  /** null = 자료 없음 */
-  avgMonthlyRent: number | null
-  avgDeposit: number | null
-  nearestStation: { name: string; line: string; distanceM: number } | null
-  facilityCount: number | null
-  /** 지도 미리보기에서 마커 위치(0~100%). 실제 연동 시 lat/lng로 대체 */
-  mapPosition: { x: number; y: number }
+  /** 자료 없으면 null */
+  rent: { avgMonthly: number | null; avgDeposit: number | null } | null
+  station: { name: string; line: string; distanceM: number } | null
+  /** 시설 코드별 개수. 자료 없으면 null */
+  facilityCounts: Record<Code, number> | null
+  sources: Source[]
 }
 
-export type BenefitPreview = {
+export type RecommendResponse = MockMeta & { neighborhoods: Neighborhood[] }
+
+// ── 혜택 (FR-010, 011) ────────────────────────────────────────
+export type BenefitItem = {
   id: string
   title: string
   agency: string
-  level: DistrictLevel
+  /** 부산시 / 구·군 구분(계약 초안에 추가 제안) */
+  level: 'city' | 'district'
   target: string
   summary: string
   applyMethod: string
+  url: string | null
+  baseDate: string | null
 }
 
-export type HomePreviewResponse = {
-  /** 개발용 Mock 응답 여부. 실제 백엔드는 false를 반환한다. */
-  isMock: boolean
-  conditionLabel: string[]
-  neighborhoods: NeighborhoodPreview[]
-  benefits: BenefitPreview[]
-  sources: Source[]
+export type BenefitListResponse = MockMeta & {
+  items: BenefitItem[]
+  /** 선택 구·군 혜택이 없어 부산 전체 혜택으로 대체했는지 */
+  isCityWideFallback: boolean
 }
+
+export type BenefitDetail = BenefitItem & {
+  content: string
+  contact: string | null
+  /** "최종 자격은 소관 기관에서 확인" 안내 문구 */
+  notice: string
+}
+
+// ── 상담 / 이미지 (FR-001~005, 012~014). 화면은 이후 단계에서 구현 ──
+export type Intent = 'settlement' | 'neighborhood' | 'benefit' | 'school' | 'other'
+
+export type ChatRequest = { query: string }
+
+type GroundedAnswer = { noEvidence: false; answer: string; sources: Source[] }
+type NoEvidence = { noEvidence: true; answer: null; sources: [] }
+
+type School = {
+  name: string
+  address: string
+  establishmentType: string | null
+  coeducation: string | null
+  website: string | null
+  center: LatLng | null
+}
+
+type ChatIntentResult =
+  | { intent: 'settlement' | 'other'; result: null }
+  | { intent: 'neighborhood'; result: Omit<RecommendResponse, keyof MockMeta> }
+  | { intent: 'benefit'; result: Omit<BenefitListResponse, keyof MockMeta> }
+  | { intent: 'school'; result: { schools: School[] } }
+
+export type ChatResponse = MockMeta & { messageId: string } & (
+  | (GroundedAnswer & ChatIntentResult)
+  | (NoEvidence & { intent: Intent; result: null })
+)
+
+export type NoticeSummary = {
+  title: string
+  summary: string
+  /** 안내문에 기한이 없으면 null */
+  deadline: string | null
+  items: string[]
+}
+
+export type WasteGuide = {
+  itemName: string
+  district: Code
+  method: string
+  days: string[]
+  time: string | null
+}
+
+export type ImageChatResponse = MockMeta & {
+  messageId: string
+  /** 개인정보 마스킹이 적용됐는지(AI-REQ-03) */
+  masked: boolean
+} & (
+  | (NoEvidence & { imageType: 'notice' | 'waste' | 'unknown'; notice: null; waste?: null })
+  | (GroundedAnswer & (
+      | { imageType: 'notice'; notice: NoticeSummary; waste?: null }
+      | { imageType: 'waste'; notice: null; waste: WasteGuide }
+      | { imageType: 'unknown'; notice: null; waste?: null }
+    ))
+)
