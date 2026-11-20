@@ -1,13 +1,18 @@
 import { ArrowLeft, Construction } from 'lucide-react'
+import { useEffect, useSyncExternalStore } from 'react'
 import { Link, useLocation } from 'react-router-dom'
-import type { RouteInfo } from '@/app/routes'
+import { ROUTES, type RouteInfo } from '@/app/routes'
 import { buttonVariants } from '@/components/ui/button'
-import { takePendingAsk } from '@/lib/pending-ask'
+import { claimPendingAsk, getPendingAsk, subscribePendingAsk } from '@/lib/pending-ask'
 
 /** 다음 단계에서 상세 구현할 화면의 기본 틀 */
 export function PlaceholderPage({ route }: { route: RouteInfo }) {
   const location = useLocation()
-  const pending = route.path === '/image' ? takePendingAsk(location.key) : null
+  const isImage = route.path === ROUTES.image.path
+  const pending = useSyncExternalStore(subscribePendingAsk, () => isImage ? getPendingAsk(location.key) : null)
+  useEffect(() => {
+    if (isImage) claimPendingAsk(location.key)
+  }, [isImage, location.key])
 
   return (
     <div className="mx-auto max-w-[1200px] px-5 py-12 md:px-8 md:py-16">
@@ -29,10 +34,18 @@ export function PlaceholderPage({ route }: { route: RouteInfo }) {
           <p className="font-semibold">다음 개발 단계에서 구현할 화면이에요.</p>
           <p className="mt-1 text-sm text-ink-muted">관련 요구사항: {route.requirements.join(', ')}</p>
         </div>
-        <Link to="/" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
-          <ArrowLeft aria-hidden className="size-4" />
-          홈으로
-        </Link>
+        <div className="flex flex-wrap gap-2">
+          <Link to="/" className={buttonVariants({ variant: 'outline', size: 'sm' })}>
+            <ArrowLeft aria-hidden className="size-4" />
+            홈으로
+          </Link>
+          {/* 동네 추천·혜택은 생활 조건을 먼저 입력해야 하므로 입력 화면으로 연결한다. */}
+          {(route.path === ROUTES.neighborhoods.path || route.path === ROUTES.benefits.path) && (
+            <Link to={ROUTES.conditions.path} className={buttonVariants({ variant: 'primary', size: 'sm' })}>
+              생활 조건 입력하기
+            </Link>
+          )}
+        </div>
       </div>
     </div>
   )

@@ -1,24 +1,43 @@
-// 홈의 이미지 첨부를 StrictMode에서도 /image에 전달하는 메모리 캐시.
-// 상담 텍스트는 chat-store에서 별도로 전달한다.
+// 홈의 이미지 첨부를 StrictMode에서도 /image에 전달하는 탭 메모리 캐시.
+import { checkSession, registerSessionPart, touchSession } from './session'
+
 type PendingAsk = { question: string; imageName?: string; image?: File }
 
 let pending: PendingAsk | null = null
 let readByKey: { key: string; value: PendingAsk } | null = null
+const listeners = new Set<() => void>()
+
+export function subscribePendingAsk(listener: () => void) {
+  listeners.add(listener)
+  return () => { listeners.delete(listener) }
+}
+
+export function getPendingAsk(key: string) {
+  return pending ?? (readByKey?.key === key ? readByKey.value : null)
+}
 
 export function setPendingAsk(value: PendingAsk) {
+  checkSession()
   pending = value
+  readByKey = null
+  touchSession()
+  listeners.forEach((listener) => listener())
 }
 
-/** 같은 화면이 다시 렌더링돼도 값이 유지되도록 location.key 기준으로 한 번만 꺼낸다. */
-export function takePendingAsk(key: string): PendingAsk | null {
-  if (readByKey?.key === key) return readByKey.value
-  if (!pending) return null
+/** 렌더링 외부에서 현재 탐색 키로 전달을 확정한다. */
+export function claimPendingAsk(key: string) {
+  if (checkSession() || !pending) return
   readByKey = { key, value: pending }
   pending = null
-  return readByKey.value
+  listeners.forEach((listener) => listener())
 }
 
-export function clearPendingAsk() {
-  pending = null
-  readByKey = null
-}
+const unregister = registerSessionPart({
+  hasData: () => pending !== null || readByKey !== null,
+  expire: () => {
+    pending = null
+    readByKey = null
+    listeners.forEach((listener) => listener())
+  },
+})
+import.meta.hot?.dispose(unregister)
