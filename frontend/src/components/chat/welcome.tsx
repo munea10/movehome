@@ -31,6 +31,9 @@ export function Welcome({ onPick, notice }: { onPick: (q: string) => void; notic
         전입 절차와 생활 규칙, 동네, 혜택, 학교까지 부산 정착에 관한 질문을 해 보세요. 답변에는 근거 자료를 함께 보여드려요.
       </p>
       <p className="mt-2 max-w-md text-[13px] leading-relaxed text-ink-muted">
+        받은 안내문·고지서 사진을 입력창의 사진 버튼으로 올리면 제목, 핵심 내용, 기한, 준비물을 정리해 드려요.
+      </p>
+      <p className="mt-2 max-w-md text-[13px] leading-relaxed text-ink-muted">
         30분 동안 사용하지 않으면 이 화면의 대화가 지워져요. 답변의 최종 확인은 해당 기관에서 해 주세요.
       </p>
       <ul className="mt-4 grid w-full max-w-[640px] grid-cols-2 gap-2 md:mt-6 md:flex md:flex-wrap md:justify-center" aria-label="추천 질문">

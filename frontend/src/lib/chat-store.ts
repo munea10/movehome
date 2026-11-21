@@ -2,7 +2,9 @@
 import { sendChat } from '@/api/chat'
 import { ApiError, fallbackMessage } from '@/api/errors'
 import type { ChatResponse } from '@/api/types'
+import { sendImageChat } from '@/api/image'
 import { maskChatText } from './chat-privacy'
+import { clearAttachment, getImageState, takeAttachment, toImageReply, type ImageReply } from './image-store'
 import { checkSession, expireSession, registerSessionPart, touchSession } from './session'
 
 export const MAX_QUESTION = 500 // FR-001
@@ -17,10 +19,14 @@ export type Turn = {
   query: string
   status: 'pending' | 'done' | 'error'
   response?: ChatReply
+  /** 사진과 함께 보낸 질문(FR-012). 결과는 imageReply에 둔다. */
+  image?: boolean
+  imageReply?: ImageReply
   error?: ApiError
 }
 
-type HomeQuestion = { id: number; text: string }
+/** image: 사진 첨부와 함께 보낼 질문(홈에서 사진과 함께 보낸 경우) */
+type HomeQuestion = { id: number; text: string; image?: boolean }
 export type ChatNotice = 'idle' | 'session-expired' | null
 type ChatState = {
   turns: readonly Turn[]
@@ -34,6 +40,8 @@ let state: ChatState = { turns: [], draft: '', homeQuestions: [], notice: null, 
 let nextId = 1
 let incoming: HomeQuestion | undefined
 let inflight: AbortController | null = null
+/** 전송 중·재시도 대기 중인 사진. 상태 객체에는 넣지 않고, 성공·실패 확정·초기화·만료 때 버린다. */
+let sendingFile: File | null = null
 const listeners = new Set<() => void>()
 
 export const getChatState = () => state
@@ -78,10 +86,10 @@ export function setChatDraft(draft: string) {
   recordActivity()
 }
 
-export function stageHomeQuestion(text: string): boolean {
+export function stageHomeQuestion(text: string, withImage = false): boolean {
   if (validateQuestion(text)) return false
   checkChatIdle()
-  incoming = { id: nextId++, text: maskChatText(text.trim()) }
+  incoming = { id: nextId++, text: maskChatText(text.trim()), ...(withImage ? { image: true } : {}) }
   recordActivity()
   return true
 }
@@ -90,7 +98,8 @@ export function stageHomeQuestion(text: string): boolean {
 export function acceptHomeQuestion(): boolean {
   if (checkChatIdle() || !incoming) return false
   const question = incoming
-  const sent = state.draft === '' && state.homeQuestions.length === 0 && askChat(question.text)
+  // 사진이 함께 있는 질문은 자동으로 보내지 않고, 사용자가 확인한 뒤 보낸다.
+  const sent = !question.image && state.draft === '' && state.homeQuestions.length === 0 && askChat(question.text)
   if (!sent) setState({ ...state, homeQuestions: [...state.homeQuestions, question] })
   incoming = undefined
   return sent
@@ -115,16 +124,34 @@ export function askChat(text: string, from: 'draft' | 'suggestion' = 'suggestion
   return true
 }
 
+/** 사진을 첨부해 질문한다. 질문 문장은 비워도 된다(안내문 요약 요청). */
+export function askImage(text: string, from: 'draft' | 'suggestion' = 'suggestion'): boolean {
+  if (checkChatIdle() || inflight || getImageState().checking || text.length > MAX_QUESTION) return false
+  if (from === 'draft' && state.draft !== text) return false
+  const file = takeAttachment()
+  if (!file) return false
+  sendingFile = file
+  const turn: Turn = { id: nextId++, query: maskChatText(text.trim()), status: 'pending', image: true }
+  startTurn(turn, {
+    ...state,
+    turns: [...state.turns, turn],
+    draft: from === 'draft' ? '' : state.draft,
+    notice: null,
+  })
+  return true
+}
+
 export function sendHomeQuestion(id: number): boolean {
   if (checkChatIdle() || inflight) return false
   const question = state.homeQuestions.find((item) => item.id === id)
-  if (!question || !askChat(question.text)) return false
+  if (!question || !(question.image ? askImage(question.text) : askChat(question.text))) return false
   dismissHomeQuestion(id)
   return true
 }
 
 export function isRetryableTurn(turn?: Turn): boolean {
-  return turn?.status === 'error' && turn.error?.retryable === true
+  // 사진 질문은 재전송할 사진이 남아 있을 때만 다시 시도할 수 있다.
+  return turn?.status === 'error' && turn.error?.retryable === true && (!turn.image || sendingFile !== null)
 }
 
 export function retryChat(turnId: number): boolean {
@@ -165,11 +192,26 @@ function safeReply(response: ChatResponse): ChatReply {
   }
 }
 
+async function requestImage(turn: Turn, file: File, signal: AbortSignal) {
+  const form = new FormData()
+  // 파일명에 개인정보가 있을 수 있어 익명 이름으로 보낸다.
+  form.append('image', file, file.type === 'image/png' ? 'upload.png' : 'upload.jpg')
+  if (turn.query) form.append('query', turn.query)
+  return toImageReply(await sendImageChat(form, { signal }))
+}
+
 async function run(turn: Turn, controller: AbortController) {
   try {
-    const response = await sendChat({ query: turn.query }, { signal: controller.signal })
+    let patch: Partial<Turn>
+    if (turn.image) {
+      if (!sendingFile) throw new ApiError(0, 'UNKNOWN', fallbackMessage('UNKNOWN'))
+      patch = { status: 'done', imageReply: await requestImage(turn, sendingFile, controller.signal) }
+    } else {
+      patch = { status: 'done', response: safeReply(await sendChat({ query: turn.query }, { signal: controller.signal })) }
+    }
     if (inflight !== controller || checkChatIdle()) return
-    updateTurn(turn.id, { status: 'done', response: safeReply(response) })
+    if (turn.image) sendingFile = null // 분석이 끝났으므로 사진을 버린다.
+    updateTurn(turn.id, patch)
   } catch (error) {
     if (inflight !== controller || checkChatIdle()) return
     const failure = safeError(error)
@@ -177,6 +219,7 @@ async function run(turn: Turn, controller: AbortController) {
       expireSession('session-expired')
       return
     }
+    if (turn.image && !failure.retryable) sendingFile = null
     updateTurn(turn.id, { status: 'error', error: failure })
   } finally {
     if (inflight === controller) inflight = null
@@ -187,12 +230,15 @@ function clearChat(notice: ChatNotice) {
   const controller = inflight
   inflight = null
   controller?.abort()
+  sendingFile = null
   incoming = undefined
   setState({ turns: [], draft: '', homeQuestions: [], notice, revision: state.revision + 1 })
 }
 
 export function resetChat() {
-  if (checkSession() || !hasSessionData()) return
+  if (checkSession()) return
+  clearAttachment() // 첨부한 사진도 함께 지운다.
+  if (!hasSessionData()) return
   clearChat(null)
   touchSession()
 }

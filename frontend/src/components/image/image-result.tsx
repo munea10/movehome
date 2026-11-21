@@ -2,7 +2,8 @@ import { CalendarClock, ClipboardList, FileText, Info } from 'lucide-react'
 import { MockBadge } from '@/components/ui/mock-badge'
 import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
 import { SourceList } from '@/components/chat/source-list'
-import type { ImageReply, ImageTurn } from '@/lib/image-store'
+import type { ImageReply } from '@/lib/image-store'
+import type { Turn } from '@/lib/chat-store'
 
 const NOT_FOUND = '안내문에서 확인하지 못했어요.'
 
@@ -42,8 +43,8 @@ function NoticeCard({ reply }: { reply: ImageReply }) {
 }
 
 /** 사진 질문의 답변. 분석 결과가 없거나 인식하지 못한 경우를 오류와 구분해 안내한다. */
-export function ImageAnswer({ turn, onRetry }: { turn: ImageTurn; onRetry?: () => void }) {
-  const { reply } = turn
+export function ImageAnswer({ turn, onRetry }: { turn: Turn; onRetry?: () => void }) {
+  const reply = turn.imageReply
   return (
     <div className="flex items-start gap-3">
       <span aria-hidden className="mt-1 grid size-8 shrink-0 place-items-center rounded-full bg-gradient-to-br from-brand to-[#4b78a0] text-xs font-bold text-white">AI</span>
