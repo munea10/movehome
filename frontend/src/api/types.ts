@@ -149,7 +149,9 @@ export type WasteGuide = {
   itemName: string
   district: Code
   method: string
+  /** 배출 요일. 확인하지 못했으면 빈 배열 */
   days: string[]
+  /** 배출 시간. 확인하지 못했으면 null */
   time: string | null
 }
 
@@ -161,7 +163,9 @@ export type ImageChatResponse = MockMeta & {
   | (NoEvidence & { imageType: 'notice' | 'waste' | 'unknown'; notice: null; waste?: null })
   | (GroundedAnswer & (
       | { imageType: 'notice'; notice: NoticeSummary; waste?: null }
-      | { imageType: 'waste'; notice: null; waste: WasteGuide }
+      | { imageType: 'waste'; notice: null; waste: WasteGuide; needsDistrict?: false }
+      /** 구·군 정보 없이 요청해 배출 정보를 조회하지 못한 경우(UC-004 E3). 화면에서 구·군을 고르게 한다. */
+      | { imageType: 'waste'; notice: null; waste: null; needsDistrict: true }
       | { imageType: 'unknown'; notice: null; waste?: null }
     ))
 )

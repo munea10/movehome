@@ -7,7 +7,7 @@ import { MessageList } from '@/components/chat/message-list'
 import { Welcome } from '@/components/chat/welcome'
 import { Button } from '@/components/ui/button'
 import {
-  acceptHomeQuestion, askChat, askImage, dismissHomeQuestion, getChatState, resetChat, retryChat, sendHomeQuestion,
+  acceptHomeQuestion, askChat, askImage, chooseDistrict, dismissHomeQuestion, getChatState, resetChat, retryChat, sendHomeQuestion,
   setChatDraft, subscribeChat,
 } from '@/lib/chat-store'
 import { getImageState, subscribeImage } from '@/lib/image-store'
@@ -123,7 +123,7 @@ export function ChatPage() {
           {turns.length === 0 ? (
             <Welcome onPick={(question) => afterSend(askChat(question), false)} notice={notice} />
           ) : (
-            <MessageList turns={turns} onRetry={(id) => afterSend(retryChat(id), false)} busy={busy} />
+            <MessageList turns={turns} onRetry={(id) => afterSend(retryChat(id), false)} onChooseDistrict={(id, district) => afterSend(chooseDistrict(id, district), false)} busy={busy} />
           )}
           {homeQuestions.length > 0 && (
             <section aria-label="홈에서 보낸 질문" className="mt-4 space-y-2">

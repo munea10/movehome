@@ -41,12 +41,14 @@ function isValidImageResponse(body: unknown): boolean {
     // 안내문 요약은 사진 자체가 근거이므로 출처 링크가 없어도 된다. 있으면 형식을 지켜야 한다.
     return isNotice(notice) && (waste === undefined || waste === null) && sources.every((source) => isSource(source, true))
   }
+  // 구·군 선택이 필요한 배출 물품 응답: 아직 조회하지 않았으므로 결과·출처 없이 되묻기만 한다(UC-004 E3).
+  if (body.needsDistrict === true) return imageType === 'waste' && notice === null && waste === null && sources.length === 0
   // 그 밖의 유형은 링크가 있는 출처가 필요하다(Mock은 링크 없음 허용).
   return notice === null && (imageType === 'waste' ? isWaste(waste) : waste === undefined || waste === null) &&
     sources.every((source) => isSource(source, mock)) && (mock || sources.length > 0)
 }
 
-/** image(필수)와 query(선택)를 담은 FormData를 보낸다. 분석 결과는 서버(현재는 Mock)가 만든다. */
+/** image(필수), query·district(선택)를 담은 FormData를 보낸다. 분석 결과는 서버(현재는 Mock)가 만든다. */
 export const sendImageChat = (form: FormData, opts?: RequestOptions) =>
   apiPostForm<ImageChatResponse>('/api/chat/image', form, {
     ...opts,

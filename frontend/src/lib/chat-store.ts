@@ -4,7 +4,8 @@ import { ApiError, fallbackMessage } from '@/api/errors'
 import type { ChatResponse } from '@/api/types'
 import { sendImageChat } from '@/api/image'
 import { maskChatText } from './chat-privacy'
-import { clearAttachment, getImageState, takeAttachment, toImageReply, type ImageReply } from './image-store'
+import { DISTRICTS } from './conditions'
+import { clearAttachment, effectiveDistrict, getImageState, takeAttachment, toImageReply, type ImageReply } from './image-store'
 import { checkSession, expireSession, registerSessionPart, touchSession } from './session'
 
 export const MAX_QUESTION = 500 // FR-001
@@ -21,6 +22,8 @@ export type Turn = {
   response?: ChatReply
   /** 사진과 함께 보낸 질문(FR-012). 결과는 imageReply에 둔다. */
   image?: boolean
+  /** 배출 안내용 구·군(FR-014). 화면에는 보이지 않고 재시도·재요청에만 쓴다. */
+  district?: string
   imageReply?: ImageReply
   error?: ApiError
 }
@@ -114,6 +117,7 @@ export function dismissHomeQuestion(id: number) {
 export function askChat(text: string, from: 'draft' | 'suggestion' = 'suggestion'): boolean {
   if (checkChatIdle() || inflight || validateQuestion(text)) return false
   if (from === 'draft' && state.draft !== text) return false
+  sendingFile = null // 새 질문을 하면 구·군을 기다리던 사진은 더 쓰지 않는다.
   const turn: Turn = { id: nextId++, query: maskChatText(text.trim()), status: 'pending' }
   startTurn(turn, {
     ...state,
@@ -128,10 +132,11 @@ export function askChat(text: string, from: 'draft' | 'suggestion' = 'suggestion
 export function askImage(text: string, from: 'draft' | 'suggestion' = 'suggestion'): boolean {
   if (checkChatIdle() || inflight || getImageState().checking || text.length > MAX_QUESTION) return false
   if (from === 'draft' && state.draft !== text) return false
+  const district = effectiveDistrict() // takeAttachment가 선택값을 비우기 전에 읽는다.
   const file = takeAttachment()
   if (!file) return false
   sendingFile = file
-  const turn: Turn = { id: nextId++, query: maskChatText(text.trim()), status: 'pending', image: true }
+  const turn: Turn = { id: nextId++, query: maskChatText(text.trim()), status: 'pending', image: true, ...(district ? { district } : {}) }
   startTurn(turn, {
     ...state,
     turns: [...state.turns, turn],
@@ -159,6 +164,21 @@ export function retryChat(turnId: number): boolean {
   const turn = state.turns.at(-1)
   if (!turn || turn.id !== turnId || !isRetryableTurn(turn)) return false
   const pending: Turn = { ...turn, status: 'pending', error: undefined }
+  startTurn(pending, { ...state, turns: [...state.turns.slice(0, -1), pending] })
+  return true
+}
+
+/** 배출 물품 사진인데 구·군이 없어 되묻는 마지막 턴이면, 구·군을 골라 같은 사진으로 다시 안내받을 수 있다(UC-004 E3). */
+export function canChooseDistrict(turn?: Turn): boolean {
+  return turn?.image === true && turn.status === 'done' && turn.imageReply?.needsDistrict === true &&
+    sendingFile !== null && state.turns.at(-1)?.id === turn.id
+}
+
+export function chooseDistrict(turnId: number, district: string): boolean {
+  if (checkChatIdle() || inflight) return false
+  const turn = state.turns.at(-1)
+  if (!turn || turn.id !== turnId || !canChooseDistrict(turn) || !(DISTRICTS as readonly string[]).includes(district)) return false
+  const pending: Turn = { ...turn, status: 'pending', imageReply: undefined, district }
   startTurn(pending, { ...state, turns: [...state.turns.slice(0, -1), pending] })
   return true
 }
@@ -197,6 +217,7 @@ async function requestImage(turn: Turn, file: File, signal: AbortSignal) {
   // 파일명에 개인정보가 있을 수 있어 익명 이름으로 보낸다.
   form.append('image', file, file.type === 'image/png' ? 'upload.png' : 'upload.jpg')
   if (turn.query) form.append('query', turn.query)
+  if (turn.district) form.append('district', turn.district)
   return toImageReply(await sendImageChat(form, { signal }))
 }
 
@@ -210,7 +231,8 @@ async function run(turn: Turn, controller: AbortController) {
       patch = { status: 'done', response: safeReply(await sendChat({ query: turn.query }, { signal: controller.signal })) }
     }
     if (inflight !== controller || checkChatIdle()) return
-    if (turn.image) sendingFile = null // 분석이 끝났으므로 사진을 버린다.
+    // 분석이 끝났으므로 사진을 버린다. 구·군을 고르면 같은 사진으로 다시 안내해야 하는 경우에만 남긴다.
+    if (turn.image && !patch.imageReply?.needsDistrict) sendingFile = null
     updateTurn(turn.id, patch)
   } catch (error) {
     if (inflight !== controller || checkChatIdle()) return
