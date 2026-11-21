@@ -39,10 +39,22 @@ export type Neighborhood = {
   reason: string
   /** 자료 없으면 null */
   rent: { avgMonthly: number | null; avgDeposit: number | null } | null
-  station: { name: string; line: string; distanceM: number } | null
+  /** 가까운 도시철도역. center는 지도 표시용(계약 초안에 추가 제안), 위치를 모르면 null 또는 생략 */
+  station: { name: string; line: string; distanceM: number; center?: LatLng | null } | null
   /** 시설 코드별 개수. 자료 없으면 null */
   facilityCounts: Record<Code, number> | null
+  /** 지도에 표시할 인근 선호 시설 위치(FR-008, 계약 초안에 추가 제안). 자료 없으면 null 또는 생략 */
+  facilities?: NearbyFacility[] | null
   sources: Source[]
+}
+
+export type NearbyFacility = {
+  /** 선호 시설 코드(생활 조건의 facilities와 같은 코드) */
+  code: Code
+  name: string
+  distanceM: number | null
+  /** 위치를 모르면 null. 이때 지도에는 표시하지 않고 목록에만 보여 준다. */
+  center: LatLng | null
 }
 
 export type RecommendResponse = MockMeta & { neighborhoods: Neighborhood[] }

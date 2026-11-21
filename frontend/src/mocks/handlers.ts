@@ -8,7 +8,7 @@ import { chatHandlers } from './chat'
 // 실제 비즈니스 로직(추천 점수, 혜택 필터링, 의도 분류)은 백엔드 책임이다.
 // 여기서는 조건을 해석하지 않고 계약 형식의 고정 예시만 돌려준다. 모든 응답에 isMock: true.
 
-/** 화면 상태 확인용: 주소창에 ?mock=error | empty | slow | fallback 을 붙이면 Mock 응답이 달라진다(개발 전용). */
+/** 화면 상태 확인용: 주소창에 ?mock=error | empty | slow | fallback | no-location | map-error 를 붙이면 Mock 응답이 달라진다(개발 전용). */
 function scenario() {
   return new URLSearchParams(window.location.search).get('mock')
 }
@@ -27,7 +27,20 @@ async function simulate(): Promise<Response | null> {
 const neighborhoods = http.post('*/api/neighborhoods/recommend', async () => {
   const failed = await simulate()
   if (failed) return failed
-  return HttpResponse.json(scenario() === 'empty' ? { ...neighborhoodPreview, neighborhoods: [] } : neighborhoodPreview)
+  const s = scenario()
+  if (s === 'empty') return HttpResponse.json({ ...neighborhoodPreview, neighborhoods: [] })
+  if (s === 'no-location') {
+    // 역·시설 위치를 모르는 응답(지도에는 표시하지 않고 목록에만 보여 주는지 확인용)
+    return HttpResponse.json({
+      ...neighborhoodPreview,
+      neighborhoods: neighborhoodPreview.neighborhoods.map((n) => ({
+        ...n,
+        station: n.station && { ...n.station, center: null },
+        facilities: n.facilities?.map((f) => ({ ...f, center: null })),
+      })),
+    })
+  }
+  return HttpResponse.json(neighborhoodPreview)
 })
 
 // 혜택 목록은 입력 조건을 해석하지 않고 고정 예시를 돌려준다(자격 판단·필터링은 백엔드 책임).
