@@ -5,10 +5,8 @@ import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { MAX_QUESTION, stageHomeQuestion } from '@/lib/chat-store'
 import { cn } from '@/lib/cn'
+import { IMAGE_ACCEPT, IMAGE_ERROR_TEXT, IMAGE_TYPES, MAX_IMAGE_BYTES } from '@/lib/image-upload'
 import { setPendingAsk } from '@/lib/pending-ask'
-
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // FR-012
-const IMAGE_TYPES = ['image/jpeg', 'image/png']
 
 const FAQ = ['전입신고는 언제까지 해야 하나요?', '확정일자는 어디서 받나요?', '대형폐기물은 어떻게 버려요?', '청년이 받을 수 있는 혜택이 있나요?']
 
@@ -39,8 +37,8 @@ export function AskBox() {
 
   function pickImage(file: File | undefined) {
     if (!file) return
-    if (!IMAGE_TYPES.includes(file.type)) return setError('JPG 또는 PNG 사진만 올릴 수 있어요.')
-    if (file.size > MAX_IMAGE_BYTES) return setError('사진은 10MB 이하만 올릴 수 있어요.')
+    if (!IMAGE_TYPES.includes(file.type)) return setError(IMAGE_ERROR_TEXT.type)
+    if (file.size > MAX_IMAGE_BYTES) return setError(IMAGE_ERROR_TEXT.size)
     setError(null)
     setImage(file)
     setPreviewUrl(file)
@@ -114,7 +112,7 @@ export function AskBox() {
           <input
             ref={fileRef}
             type="file"
-            accept="image/jpeg,image/png"
+            accept={IMAGE_ACCEPT}
             className="sr-only"
             tabIndex={-1}
             aria-hidden

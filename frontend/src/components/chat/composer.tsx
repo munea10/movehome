@@ -1,5 +1,7 @@
 import { ArrowUp } from 'lucide-react'
 import { useId, useState, type FormEvent, type Ref } from 'react'
+import { Link } from 'react-router-dom'
+import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 import { MAX_QUESTION, validateQuestion } from '@/lib/chat-store'
@@ -74,7 +76,8 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
         </p>
       )}
       <p id={privacyId} className="mt-1.5 px-2 text-[13px] leading-snug text-ink-muted">
-        주민등록번호·전화번호·계좌번호는 입력하지 마세요.
+        주민등록번호·전화번호·계좌번호는 입력하지 마세요.{' '}
+        <Link to={ROUTES.image.path} className="font-semibold text-brand underline underline-offset-2">안내문 사진으로 질문하기</Link>
       </p>
     </form>
   )

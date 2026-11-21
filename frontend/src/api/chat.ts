@@ -1,6 +1,6 @@
-import { apiPost, apiPostForm, REQUEST_TIMEOUT_MS, type RequestOptions } from './client'
+import { apiPost, REQUEST_TIMEOUT_MS, type RequestOptions } from './client'
 import { isMockEnabledFor } from './mock-config'
-import type { ChatRequest, ChatResponse, ImageChatResponse, Source } from './types'
+import type { ChatRequest, ChatResponse, Source } from './types'
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
@@ -90,12 +90,4 @@ export const sendChat = (input: ChatRequest, opts?: RequestOptions) =>
     ...opts,
     timeoutMs: opts?.timeoutMs ?? REQUEST_TIMEOUT_MS.text,
     validate: isValidChatResponse,
-  })
-
-/** image와 선택 필드 query, district를 담은 FormData를 전송한다. */
-export const sendImageChat = (form: FormData, opts?: RequestOptions) =>
-  apiPostForm<ImageChatResponse>('/api/chat/image', form, {
-    ...opts,
-    validate: (body) => isRecord(body) && hasValidAnswer(body, body.isMock === true) &&
-      (body.noEvidence !== true || (body.notice === null && body.waste == null)),
   })

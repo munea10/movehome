@@ -32,6 +32,16 @@ export function claimPendingAsk(key: string) {
   listeners.forEach((listener) => listener())
 }
 
+/** 전달받은 질문·사진을 한 번만 꺼내고 보관 중인 복사본(StrictMode용 포함)을 모두 지운다. */
+export function consumePendingAsk(): PendingAsk | null {
+  if (checkSession()) return null
+  const value = pending ?? readByKey?.value ?? null
+  pending = null
+  readByKey = null
+  listeners.forEach((listener) => listener())
+  return value
+}
+
 const unregister = registerSessionPart({
   hasData: () => pending !== null || readByKey !== null,
   expire: () => {
