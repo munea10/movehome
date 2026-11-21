@@ -6,12 +6,14 @@ import { ChatPage } from '@/pages/chat-page'
 import { ConditionsPage } from '@/pages/conditions-page'
 import { DataSourcesPage } from '@/pages/data-sources-page'
 import { HomePage } from '@/pages/home-page'
+import { NeighborhoodComparePage } from '@/pages/neighborhood-compare-page'
 import { NeighborhoodsPage } from '@/pages/neighborhoods-page'
 import { NotFoundPage } from '@/pages/not-found-page'
 import { PlaceholderPage } from '@/pages/placeholder-page'
+import { SchoolsPage } from '@/pages/schools-page'
 import { ROUTES } from './routes'
 
-const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path, ROUTES.image.path]
+const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path, ROUTES.compare.path, ROUTES.schools.path, ROUTES.image.path]
 
 export const router = createBrowserRouter([
   {
@@ -25,6 +27,8 @@ export const router = createBrowserRouter([
       // UI-06: 사진 질문 결과는 상담 대화 영역(UI-01)에 표시한다. 기존 /image 링크는 상담 화면으로 이동한다.
       { path: ROUTES.image.path, element: <Navigate to={ROUTES.chat.path} replace /> },
       { path: ROUTES.neighborhoods.path, element: <NeighborhoodsPage /> }, // UI-03 구현됨(Mock 연동)
+      { path: ROUTES.compare.path, element: <NeighborhoodComparePage /> }, // UI-04 구현됨(Mock 연동)
+      { path: ROUTES.schools.path, element: <SchoolsPage /> }, // UI-07 구현됨(Mock 연동)
       { path: ROUTES.dataSources.path, element: <DataSourcesPage /> }, // UI-08 구현됨(Mock 연동)
       { path: `${ROUTES.benefits.path}/:benefitId`, element: <BenefitDetailPage /> },
       ...Object.values(ROUTES)
