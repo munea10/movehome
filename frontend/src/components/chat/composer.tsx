@@ -1,8 +1,10 @@
-import { ArrowUp } from 'lucide-react'
-import { useId, useState, type FormEvent, type Ref } from 'react'
+import { ArrowUp, ImagePlus, Trash2 } from 'lucide-react'
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type Ref } from 'react'
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 import { MAX_QUESTION, validateQuestion } from '@/lib/chat-store'
+import { attachImage, getImageState, removeAttachment, subscribeImage } from '@/lib/image-store'
+import { formatFileSize, IMAGE_ACCEPT } from '@/lib/image-upload'
 
 type ComposerProps = {
   text: string
@@ -16,14 +18,17 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
   const inputId = useId()
   const hintId = useId()
   const privacyId = useId()
+  const fileRef = useRef<HTMLInputElement>(null)
+  const { attachment, previewUrl, attachError, checking } = useSyncExternalStore(subscribeImage, getImageState)
   const [attempted, setAttempted] = useState(false)
-  const problem = validateQuestion(text)
+  // 사진이 있으면 질문 문장은 비워도 된다(안내문 요약 요청).
+  const problem = attachment && text.trim() === '' ? null : validateQuestion(text)
   const tooLong = problem === 'too-long'
   const invalid = tooLong || (attempted && problem === 'empty')
 
   function submit(e?: FormEvent) {
     e?.preventDefault()
-    if (busy) return
+    if (busy || checking) return
     if (problem) {
       setAttempted(true)
       return
@@ -37,10 +42,47 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
 
   return (
     <form onSubmit={submit} className="mx-auto w-full max-w-[820px]">
+      <input
+        ref={fileRef}
+        type="file"
+        accept={IMAGE_ACCEPT}
+        className="sr-only"
+        tabIndex={-1}
+        aria-hidden
+        onChange={(e) => {
+          const file = e.target.files?.[0]
+          e.target.value = '' // 같은 파일을 다시 고를 수 있게 한다.
+          if (file) void attachImage(file)
+        }}
+      />
+      {attachment && previewUrl && (
+        <div className="mb-2 flex items-center gap-3 rounded-2xl border border-line bg-white p-2 pr-3">
+          <img src={previewUrl} alt="첨부한 사진 미리보기" className="size-14 shrink-0 rounded-xl border border-line bg-canvas object-cover" />
+          <p className="min-w-0 flex-1 text-sm text-ink-muted">
+            사진 1장 · {attachment.type === 'image/png' ? 'PNG' : 'JPG'} · {formatFileSize(attachment.size)}
+            <span className="block text-[13px] text-ink-subtle">보내면 사진은 화면에서 지워져요.</span>
+          </p>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={() => fileRef.current?.click()}>변경</Button>
+          <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={removeAttachment} aria-label="첨부한 사진 삭제">
+            <Trash2 aria-hidden className="size-4" /> 삭제
+          </Button>
+        </div>
+      )}
       <div className={cn(
         'flex items-end gap-2 rounded-[1.5rem] border bg-white p-2 shadow-lift transition-colors focus-within:border-lavender',
         invalid ? 'border-coral' : 'border-line',
       )}>
+        <Button
+          type="button"
+          variant="ghost"
+          size="icon"
+          disabled={busy || checking}
+          onClick={() => fileRef.current?.click()}
+          aria-label="안내문 사진 첨부"
+          className="size-11 shrink-0 rounded-full"
+        >
+          <ImagePlus aria-hidden className="size-5" />
+        </Button>
         <label htmlFor={inputId} className="sr-only">AI에게 질문하기</label>
         <textarea
           id={inputId}
@@ -56,7 +98,7 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
             // 한글 조합 중 Enter는 글자 확정에 사용한다.
             if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing && e.keyCode !== 229) submit(e)
           }}
-          placeholder="부산 정착에 대해 물어보세요"
+          placeholder={attachment ? '사진에 대해 궁금한 점 (비워도 돼요)' : '부산 정착에 대해 물어보세요'}
           aria-describedby={hint ? `${hintId} ${privacyId}` : privacyId}
           aria-invalid={invalid}
           className="field-sizing-content block min-h-10 max-h-24 min-w-0 flex-1 resize-none overflow-y-auto bg-transparent px-2 py-2 text-base leading-6 text-ink placeholder:text-ink-muted focus:outline-none md:max-h-40"
@@ -64,7 +106,7 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
         <span className="shrink-0 self-end pb-3 text-xs tabular-nums text-ink-muted">
           <span className={cn(tooLong && 'font-semibold text-coral-ink')}>{text.length}</span> / {MAX_QUESTION}
         </span>
-        <Button type="submit" size="icon" disabled={busy || problem !== null} aria-label="질문 보내기" className="size-11 shrink-0 rounded-full">
+        <Button type="submit" size="icon" disabled={busy || checking || problem !== null} aria-label={attachment ? '사진과 질문 보내기' : '질문 보내기'} className="size-11 shrink-0 rounded-full">
           <ArrowUp aria-hidden className="size-5" />
         </Button>
       </div>
@@ -73,8 +115,10 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
           {hint}
         </p>
       )}
+      {attachError && <p role="alert" className="mt-1.5 px-2 text-[13px] font-medium text-coral-ink">{attachError}</p>}
+      {checking && <p role="status" className="mt-1.5 px-2 text-[13px] text-ink-muted">사진을 확인하는 중이에요…</p>}
       <p id={privacyId} className="mt-1.5 px-2 text-[13px] leading-snug text-ink-muted">
-        주민등록번호·전화번호·계좌번호는 입력하지 마세요.
+        주민등록번호·전화번호·계좌번호는 입력하지 마세요. 안내문 사진은 JPG·PNG, 10MB 이하로 1장 올릴 수 있고, 개인정보가 보이면 가려 주세요.
       </p>
     </form>
   )

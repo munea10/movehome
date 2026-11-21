@@ -2,6 +2,7 @@ import { MockBadge } from '@/components/ui/mock-badge'
 import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
 import { isRetryableTurn, type Turn } from '@/lib/chat-store'
 import { INTENT_LABEL } from '@/lib/chat-intent'
+import { ImageAnswer } from '@/components/image/image-result'
 import { IntentAction } from './intent-action'
 import { SourceList } from './source-list'
 
@@ -28,13 +29,17 @@ export function MessageList({
           <div className="flex justify-end">
             <p className="max-w-[85%] whitespace-pre-wrap break-words rounded-2xl rounded-br-md bg-brand px-4 py-3 text-[15px] leading-relaxed text-white md:max-w-[75%]">
               <span className="sr-only">내 질문: </span>
-              {t.query}
+              {t.image ? `사진 1장 · ${t.query || '안내문 요약 요청'}` : t.query}
             </p>
           </div>
-          <AssistantBlock
-            turn={t}
-            onRetry={!busy && last?.id === t.id && isRetryableTurn(t) ? () => onRetry(t.id) : undefined}
-          />
+          {t.image ? (
+            <ImageAnswer turn={t} onRetry={!busy && last?.id === t.id && isRetryableTurn(t) ? () => onRetry(t.id) : undefined} />
+          ) : (
+            <AssistantBlock
+              turn={t}
+              onRetry={!busy && last?.id === t.id && isRetryableTurn(t) ? () => onRetry(t.id) : undefined}
+            />
+          )}
         </div>
       ))}
     </div>

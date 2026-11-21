@@ -7,14 +7,16 @@ import { MessageList } from '@/components/chat/message-list'
 import { Welcome } from '@/components/chat/welcome'
 import { Button } from '@/components/ui/button'
 import {
-  acceptHomeQuestion, askChat, dismissHomeQuestion, getChatState, resetChat, retryChat, sendHomeQuestion,
+  acceptHomeQuestion, askChat, askImage, dismissHomeQuestion, getChatState, resetChat, retryChat, sendHomeQuestion,
   setChatDraft, subscribeChat,
 } from '@/lib/chat-store'
+import { getImageState, subscribeImage } from '@/lib/image-store'
 
 /** UI-01 AI 정착 상담 (FR-001~005). */
 export function ChatPage() {
   const { key } = useLocation()
   const { turns, draft, homeQuestions, notice, revision } = useSyncExternalStore(subscribeChat, getChatState)
+  const { attachment } = useSyncExternalStore(subscribeImage, getImageState)
   const viewportRef = useRef<HTMLDivElement>(null)
   const messagesRef = useRef<HTMLDivElement>(null)
   const inputRef = useRef<HTMLTextAreaElement>(null)
@@ -22,7 +24,7 @@ export function ChatPage() {
   const dialogRef = useRef<HTMLDialogElement>(null)
   const followsLatest = useRef(true)
   const busy = turns.at(-1)?.status === 'pending'
-  const hasContent = turns.length > 0 || draft !== '' || homeQuestions.length > 0
+  const hasContent = turns.length > 0 || draft !== '' || homeQuestions.length > 0 || attachment !== null
 
   function scrollToLatest() {
     const panel = messagesRef.current
@@ -131,8 +133,13 @@ export function ChatPage() {
               {homeQuestions.map((question) => (
                 <div key={question.id} className="rounded-xl border border-line bg-white p-3">
                   <p className="whitespace-pre-wrap break-words text-sm text-ink">{question.text}</p>
+                  {question.image && (
+                    <p className="mt-1 text-[13px] text-ink-muted">
+                      {attachment ? '입력창에 첨부한 사진과 함께 보내요.' : '사진이 지워져서 보낼 수 없어요. 사진을 다시 첨부해 주세요.'}
+                    </p>
+                  )}
                   <div className="mt-2 flex flex-wrap gap-2">
-                    <Button size="sm" disabled={busy} onClick={() => afterSend(sendHomeQuestion(question.id), false)}>
+                    <Button size="sm" disabled={busy || (question.image === true && !attachment)} onClick={() => afterSend(sendHomeQuestion(question.id), false)}>
                       홈 질문 보내기
                     </Button>
                     <Button size="sm" variant="ghost" onClick={() => {
@@ -154,7 +161,7 @@ export function ChatPage() {
           key={revision}
           text={draft}
           onChange={setChatDraft}
-          onSend={(question) => afterSend(askChat(question, 'draft'))}
+          onSend={(question) => afterSend(attachment ? askImage(question, 'draft') : askChat(question, 'draft'))}
           busy={busy}
           inputRef={inputRef}
         />
@@ -169,7 +176,7 @@ export function ChatPage() {
       >
         <h2 id="reset-chat-title" className="text-lg font-bold">새 대화를 시작할까요?</h2>
         <p id="reset-chat-description" className="mt-2 text-sm leading-relaxed text-ink-muted">
-          이 화면의 대화, 입력 중인 초안, 홈에서 보낸 질문을 지워요. 기다리는 답변이 있다면 요청도 취소해요.
+          이 화면의 대화, 입력 중인 초안, 첨부한 사진, 홈에서 보낸 질문을 지워요. 기다리는 답변이 있다면 요청도 취소해요.
         </p>
         <form method="dialog" className="mt-4 flex justify-end gap-2">
           <Button type="submit" value="cancel" variant="outline" size="sm">취소</Button>

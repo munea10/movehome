@@ -1,4 +1,4 @@
-import { createBrowserRouter } from 'react-router-dom'
+import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/app-layout'
 import { BenefitDetailPage } from '@/pages/benefit-detail-page'
 import { BenefitsPage } from '@/pages/benefits-page'
@@ -11,7 +11,7 @@ import { NotFoundPage } from '@/pages/not-found-page'
 import { PlaceholderPage } from '@/pages/placeholder-page'
 import { ROUTES } from './routes'
 
-const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path]
+const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path, ROUTES.image.path]
 
 export const router = createBrowserRouter([
   {
@@ -22,6 +22,8 @@ export const router = createBrowserRouter([
       { path: ROUTES.chat.path, element: <ChatPage /> }, // UI-01 구현됨
       { path: ROUTES.conditions.path, element: <ConditionsPage /> }, // UI-02 구현됨(입력·검증·임시 저장)
       { path: ROUTES.benefits.path, element: <BenefitsPage /> }, // UI-05 구현됨(Mock 연동)
+      // UI-06: 사진 질문 결과는 상담 대화 영역(UI-01)에 표시한다. 기존 /image 링크는 상담 화면으로 이동한다.
+      { path: ROUTES.image.path, element: <Navigate to={ROUTES.chat.path} replace /> },
       { path: ROUTES.neighborhoods.path, element: <NeighborhoodsPage /> }, // UI-03 구현됨(Mock 연동)
       { path: ROUTES.dataSources.path, element: <DataSourcesPage /> }, // UI-08 구현됨(Mock 연동)
       { path: `${ROUTES.benefits.path}/:benefitId`, element: <BenefitDetailPage /> },
