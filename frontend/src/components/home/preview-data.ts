@@ -17,8 +17,12 @@ const neighborhoods: RecommendResponse['neighborhoods'] = [
     center: { lat: 35.153, lng: 129.065 },
     reason: '예산 범위 안이고 출근역과 가까운 역세권이에요.',
     rent: { avgMonthly: 48, avgDeposit: 1000 },
-    station: { name: '전포역', line: '2호선', distanceM: 420 },
+    station: { name: '전포역', line: '2호선', distanceM: 420, center: { lat: 35.1535, lng: 129.0655 } },
     facilityCounts: { 'subway-area': 2, mart: 4 },
+    facilities: [
+      { code: 'mart', name: '대형마트 (예시 위치)', distanceM: 650, center: { lat: 35.1512, lng: 129.0689 } },
+      { code: 'mart', name: '대형마트 (예시 위치 2)', distanceM: 900, center: { lat: 35.1561, lng: 129.0612 } },
+    ],
     sources,
   },
   {
@@ -29,8 +33,11 @@ const neighborhoods: RecommendResponse['neighborhoods'] = [
     center: { lat: 35.186, lng: 129.081 },
     reason: '환승역 주변으로 생활시설이 모여 있어요.',
     rent: { avgMonthly: 42, avgDeposit: 800 },
-    station: { name: '연산역', line: '1·3호선', distanceM: 610 },
+    station: { name: '연산역', line: '1·3호선', distanceM: 610, center: { lat: 35.1865, lng: 129.0815 } },
     facilityCounts: { 'subway-area': 3, mart: 5 },
+    facilities: [
+      { code: 'mart', name: '대형마트 (예시 위치)', distanceM: 520, center: { lat: 35.1892, lng: 129.0781 } },
+    ],
     sources,
   },
   {
@@ -41,8 +48,12 @@ const neighborhoods: RecommendResponse['neighborhoods'] = [
     center: { lat: 35.137, lng: 129.09 },
     reason: '공원이 가깝고 대학가 생활권이에요.',
     rent: null, // 실거래 자료 없음 케이스
-    station: { name: '대연역', line: '2호선', distanceM: 750 },
+    station: { name: '대연역', line: '2호선', distanceM: 750, center: { lat: 35.1366, lng: 129.0905 } },
     facilityCounts: { park: 2, mart: 2 },
+    facilities: [
+      { code: 'park', name: '공원 (예시 위치)', distanceM: 300, center: { lat: 35.1391, lng: 129.0873 } },
+      { code: 'mart', name: '대형마트 (예시 위치)', distanceM: 1100, center: null }, // 위치 미확인 케이스
+    ],
     sources: [PENDING_SOURCES.station],
   },
 ]
