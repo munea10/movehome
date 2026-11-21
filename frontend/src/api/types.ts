@@ -72,7 +72,11 @@ export type BenefitDetail = BenefitItem & {
   contact: string | null
   /** "최종 자격은 소관 기관에서 확인" 안내 문구 */
   notice: string
+  /** 신청 기간(계약 초안에 추가 제안). 상시·미확인이면 null 또는 생략 */
+  applyPeriod?: string | null
 }
+
+export type BenefitDetailResponse = MockMeta & BenefitDetail
 
 // ── 상담 / 이미지 (FR-001~005, 012~014). 화면은 이후 단계에서 구현 ──
 export type Intent = 'settlement' | 'neighborhood' | 'benefit' | 'school' | 'other'
