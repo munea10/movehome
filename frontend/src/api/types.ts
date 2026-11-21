@@ -78,6 +78,25 @@ export type BenefitDetail = BenefitItem & {
 
 export type BenefitDetailResponse = MockMeta & BenefitDetail
 
+// ── 데이터 출처 (FR-017) ──────────────────────────────────────
+export type DataSource = {
+  id: string
+  /** 데이터명 */
+  name: string
+  /** 제공 기관(출처) */
+  agency: string
+  /** 이용 조건·이용허락범위. 확인되지 않은 조건을 만들지 않는다. */
+  usageTerms: string
+  /** 수집·갱신 주기(계약 초안에 추가 제안). 미정이면 null */
+  updateCycle: string | null
+  /** 서비스에 반영한 정보 기준일(ISO). 아직 수집 전이면 null */
+  baseDate: string | null
+  /** 원문(제공처) 링크. Mock에서만 null 허용 */
+  url: string | null
+}
+
+export type DataSourceListResponse = MockMeta & { items: DataSource[] }
+
 // ── 상담 / 이미지 (FR-001~005, 012~014). 화면은 이후 단계에서 구현 ──
 export type Intent = 'settlement' | 'neighborhood' | 'benefit' | 'school' | 'other'
 

@@ -2,6 +2,7 @@ import { delay, http, HttpResponse, type HttpHandler } from 'msw'
 import type { ApiErrorBody } from '@/api/errors'
 import { benefitPreview, neighborhoodPreview } from '@/components/home/preview-data'
 import { benefitDetails } from './benefit-details'
+import { dataSourcePreview } from './data-sources'
 import { chatHandlers } from './chat'
 
 // 실제 비즈니스 로직(추천 점수, 혜택 필터링, 의도 분류)은 백엔드 책임이다.
@@ -57,9 +58,16 @@ const benefitDetail = http.get('*/api/benefits/:id', async ({ params }) => {
   return HttpResponse.json(detail)
 })
 
+const dataSources = http.get('*/api/data-sources', async () => {
+  const failed = await simulate()
+  if (failed) return failed
+  return HttpResponse.json(scenario() === 'empty' ? { ...dataSourcePreview, items: [] } : dataSourcePreview)
+})
+
 /** 기능별 핸들러 묶음. 새 기능을 연동할 때 여기에 추가한다. */
 export const handlerGroups: Record<string, HttpHandler[]> = {
   chat: chatHandlers,
   neighborhoods: [neighborhoods],
   benefits: [benefits, benefitDetail],
+  dataSources: [dataSources],
 }
