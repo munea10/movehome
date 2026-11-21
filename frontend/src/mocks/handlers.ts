@@ -5,11 +5,12 @@ import { benefitDetails } from './benefit-details'
 import { dataSourcePreview } from './data-sources'
 import { chatHandlers } from './chat'
 import { imageHandlers } from './image'
+import { schoolHandlers } from './schools'
 
 // 실제 비즈니스 로직(추천 점수, 혜택 필터링, 의도 분류)은 백엔드 책임이다.
 // 여기서는 조건을 해석하지 않고 계약 형식의 고정 예시만 돌려준다. 모든 응답에 isMock: true.
 
-/** 화면 상태 확인용: 주소창에 ?mock=error | empty | slow | fallback | no-location | map-error 를 붙이면 Mock 응답이 달라진다(개발 전용). */
+/** 화면 상태 확인용: 주소창에 ?mock=error | empty | slow | fallback | no-location | map-error | compare-missing 를 붙이면 Mock 응답이 달라진다(개발 전용). */
 function scenario() {
   return new URLSearchParams(window.location.search).get('mock')
 }
@@ -42,6 +43,32 @@ const neighborhoods = http.post('*/api/neighborhoods/recommend', async () => {
     })
   }
   return HttpResponse.json(neighborhoodPreview)
+})
+
+// 비교는 요청한 동네 ID의 예시 항목을 그대로 돌려준다(평균 실거래가·거리·시설 수 계산은 백엔드 책임).
+// ?mock=compare-missing 이면 마지막 동네의 실거래가·역·시설 수 자료가 모두 없는 경우를 돌려준다.
+const neighborhoodCompare = http.post('*/api/neighborhoods/compare', async ({ request }) => {
+  const failed = await simulate()
+  if (failed) return failed
+  const body: unknown = await request.json().catch(() => null)
+  const ids = typeof body === 'object' && body !== null ? (body as { ids?: unknown }).ids : undefined
+  const invalid: ApiErrorBody = { code: 'INVALID_INPUT', message: '', retryable: false }
+  if (!Array.isArray(ids) || ids.length < 2 || ids.length > 3 || new Set(ids).size !== ids.length) {
+    return HttpResponse.json(invalid, { status: 400 })
+  }
+  const found = ids.map((id) => neighborhoodPreview.neighborhoods.find((n) => n.id === id))
+  if (found.some((n) => !n)) {
+    const notFound: ApiErrorBody = { code: 'NOT_FOUND', message: '', retryable: false }
+    return HttpResponse.json(notFound, { status: 404 })
+  }
+  const missing = scenario() === 'compare-missing'
+  const items = found.map((n, i) => {
+    const { id, name, district, rent, station, facilityCounts, sources } = n!
+    return missing && i === found.length - 1
+      ? { id, name, district, rent: null, station: null, facilityCounts: null, sources }
+      : { id, name, district, rent, station, facilityCounts, sources }
+  })
+  return HttpResponse.json({ isMock: true, neighborhoods: items })
 })
 
 // 혜택 목록은 입력 조건을 해석하지 않고 고정 예시를 돌려준다(자격 판단·필터링은 백엔드 책임).
@@ -82,7 +109,8 @@ const dataSources = http.get('*/api/data-sources', async () => {
 export const handlerGroups: Record<string, HttpHandler[]> = {
   chat: chatHandlers,
   image: imageHandlers,
-  neighborhoods: [neighborhoods],
+  neighborhoods: [neighborhoods, neighborhoodCompare],
+  schools: schoolHandlers,
   benefits: [benefits, benefitDetail],
   dataSources: [dataSources],
 }

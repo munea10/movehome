@@ -59,6 +59,50 @@ export type NearbyFacility = {
 
 export type RecommendResponse = MockMeta & { neighborhoods: Neighborhood[] }
 
+// ── 동네 비교 (FR-009, 계약 초안 미합의) ──────────────────────────
+/** 비교 요청. 동네 ID 2~3개만 보낸다(조건·개인정보 없음). */
+export type CompareRequest = { ids: string[] }
+
+/** 비교표에 필요한 값만 담는다. 값을 모르면 null(화면에는 '자료 없음'). */
+export type NeighborhoodCompareItem = Pick<Neighborhood, 'id' | 'name' | 'district' | 'rent' | 'station' | 'facilityCounts' | 'sources'>
+
+export type CompareResponse = MockMeta & { neighborhoods: NeighborhoodCompareItem[] }
+
+// ── 학교 정보 (FR-015·016, 계약 초안 미합의) ───────────────────────
+export type SchoolLevel = 'elementary' | 'middle' | 'high'
+
+/** 검색 반경(m). 기본 2km, 결과가 없을 때 사용자 확인 후 5km. */
+export type SchoolRadius = 2000 | 5000
+
+export type SchoolSearchRequest = { query: string; radiusM: SchoolRadius }
+
+export type SchoolItem = {
+  id: string
+  name: string
+  level: SchoolLevel
+  address: string
+  /** 공립·사립·국립 등. 모르면 null */
+  establishmentType: string | null
+  /** 남녀공학·남학교·여학교 등. 모르면 null */
+  coeducation: string | null
+  /** 홈페이지. 없으면 null */
+  website: string | null
+  /** 검색 위치로부터의 거리(m). 모르면 null */
+  distanceM: number | null
+  /** 위치를 모르면 null. 이때 지도에는 표시하지 않고 목록에만 보여 준다. */
+  center: LatLng | null
+}
+
+export type SchoolSearchResponse = MockMeta & {
+  /** 입력한 동네·주소를 위치로 찾았는지. false면 schools는 비어 있다(UC-005 E1). */
+  locationFound: boolean
+  /** 찾은 위치. center를 모르면 null */
+  location: { label: string; center: LatLng | null } | null
+  radiusM: SchoolRadius
+  schools: SchoolItem[]
+  sources: Source[]
+}
+
 // ── 혜택 (FR-010, 011) ────────────────────────────────────────
 export type BenefitItem = {
   id: string

@@ -1,8 +1,9 @@
-import { ArrowRight, Info, Pencil, Search } from 'lucide-react'
+import { ArrowRight, Info, Pencil, Scale, Search } from 'lucide-react'
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react'
-import { Link } from 'react-router-dom'
+import { Link, useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
-import { MapBoundary, MapUnavailable, NeighborhoodMap } from '@/components/neighborhoods/neighborhood-map'
+import { MapBoundary, MapUnavailable } from '@/components/map/map-frame'
+import { NeighborhoodMap } from '@/components/neighborhoods/neighborhood-map'
 import { NearbyPlaces } from '@/components/neighborhoods/nearby-places'
 import { NeighborhoodCard } from '@/components/neighborhoods/neighborhood-card'
 import { Button, buttonVariants } from '@/components/ui/button'
@@ -11,7 +12,7 @@ import { EmptyState, ErrorState } from '@/components/ui/state-views'
 import { evaluateConditions, summarize } from '@/lib/conditions'
 import { getConditionsState, subscribeConditions } from '@/lib/conditions-store'
 import {
-  conditionsKey, getNeighborhoodState, MAX_COMPARE, requestRecommendation, subscribeNeighborhoods, toggleCompare,
+  conditionsKey, getNeighborhoodState, MAX_COMPARE, MIN_COMPARE, requestCompare, requestRecommendation, subscribeNeighborhoods, toggleCompare,
   type NeighborhoodNotice,
 } from '@/lib/neighborhoods-store'
 import { checkSession } from '@/lib/session'
@@ -27,6 +28,8 @@ export function NeighborhoodsPage() {
   const { status, result, error, notice, compareIds } = useSyncExternalStore(subscribeNeighborhoods, getNeighborhoodState)
   const { saved, draft } = useSyncExternalStore(subscribeConditions, getConditionsState)
   const [selected, setSelected] = useState<string>()
+  const [tooFewShown, setTooFewShown] = useState(false)
+  const navigate = useNavigate()
 
   useLayoutEffect(() => { checkSession() }, [])
 
@@ -41,6 +44,12 @@ export function NeighborhoodsPage() {
   const active = items.find((n) => n.id === activeId)
   // 개발 전용: ?mock=map-error 로 지도 로딩 실패 화면을 확인한다. 실제 지도 연동 후에는 SDK 상태로 대체한다.
   const mapFailed = isMock && new URLSearchParams(window.location.search).get('mock') === 'map-error'
+
+  function compareSelected() {
+    const outcome = requestCompare()
+    setTooFewShown(outcome.kind === 'too-few')
+    if (outcome.kind === 'started' || outcome.kind === 'busy') navigate(ROUTES.compare.path)
+  }
 
   return (
     <div className="bg-canvas">
@@ -131,14 +140,15 @@ export function NeighborhoodsPage() {
                             />
                           ))}
                         </ol>
-                        <div className="flex flex-col gap-2 rounded-card border border-line bg-white p-4 sm:flex-row sm:items-center">
-                          <p className="text-sm text-ink-muted">비교할 동네 {compareIds.length}곳 선택 (2~{MAX_COMPARE}곳)</p>
-                          {compareIds.length >= 2 ? (
-                            <Link to={ROUTES.compare.path} className={buttonVariants({ variant: 'outline', size: 'md', className: 'sm:ml-auto' })}>
-                              선택 동네 비교 <span className="rounded-md bg-sand px-1.5 py-0.5 text-[11px] font-semibold text-sand-ink">개발 예정</span>
-                            </Link>
-                          ) : (
-                            <Button variant="outline" disabled className="sm:ml-auto">선택 동네 비교 <span className="rounded-md bg-sand px-1.5 py-0.5 text-[11px] font-semibold text-sand-ink">개발 예정</span></Button>
+                        <div className="rounded-card border border-line bg-white p-4">
+                          <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+                            <p className="text-sm text-ink-muted">비교할 동네 {compareIds.length}곳 선택 ({MIN_COMPARE}~{MAX_COMPARE}곳)</p>
+                            <Button variant="outline" onClick={compareSelected} className="sm:ml-auto">
+                              <Scale aria-hidden className="size-4" /> 선택 동네 비교
+                            </Button>
+                          </div>
+                          {tooFewShown && compareIds.length < MIN_COMPARE && (
+                            <p role="alert" className="mt-2 text-sm font-medium text-coral-ink">비교하려면 2곳 이상 선택해 주세요. (최대 {MAX_COMPARE}곳)</p>
                           )}
                         </div>
                       </div>
