@@ -1,6 +1,6 @@
 import { MockBadge } from '@/components/ui/mock-badge'
 import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
-import { isRetryableTurn, type Turn } from '@/lib/chat-store'
+import { canChooseDistrict, isRetryableTurn, type Turn } from '@/lib/chat-store'
 import { INTENT_LABEL } from '@/lib/chat-intent'
 import { ImageAnswer } from '@/components/image/image-result'
 import { IntentAction } from './intent-action'
@@ -14,10 +14,12 @@ const NO_EVIDENCE_TEXT = {
 export function MessageList({
   turns,
   onRetry,
+  onChooseDistrict,
   busy,
 }: {
   turns: readonly Turn[]
   onRetry: (id: number) => void
+  onChooseDistrict: (id: number, district: string) => void
   busy: boolean
 }) {
   const last = turns.at(-1)
@@ -33,7 +35,11 @@ export function MessageList({
             </p>
           </div>
           {t.image ? (
-            <ImageAnswer turn={t} onRetry={!busy && last?.id === t.id && isRetryableTurn(t) ? () => onRetry(t.id) : undefined} />
+            <ImageAnswer
+              turn={t}
+              onRetry={!busy && last?.id === t.id && isRetryableTurn(t) ? () => onRetry(t.id) : undefined}
+              onChooseDistrict={!busy && canChooseDistrict(t) ? (district) => onChooseDistrict(t.id, district) : undefined}
+            />
           ) : (
             <AssistantBlock
               turn={t}

@@ -3,7 +3,8 @@ import { useId, useRef, useState, useSyncExternalStore, type FormEvent, type Ref
 import { Button } from '@/components/ui/button'
 import { cn } from '@/lib/cn'
 import { MAX_QUESTION, validateQuestion } from '@/lib/chat-store'
-import { attachImage, getImageState, removeAttachment, subscribeImage } from '@/lib/image-store'
+import { DISTRICTS } from '@/lib/conditions'
+import { attachImage, effectiveDistrict, getImageState, removeAttachment, setImageDistrict, subscribeImage } from '@/lib/image-store'
 import { formatFileSize, IMAGE_ACCEPT } from '@/lib/image-upload'
 
 type ComposerProps = {
@@ -19,7 +20,8 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
   const hintId = useId()
   const privacyId = useId()
   const fileRef = useRef<HTMLInputElement>(null)
-  const { attachment, previewUrl, attachError, checking } = useSyncExternalStore(subscribeImage, getImageState)
+  const { attachment, previewUrl, attachError, checking, district } = useSyncExternalStore(subscribeImage, getImageState)
+  const districtId = useId()
   const [attempted, setAttempted] = useState(false)
   // 사진이 있으면 질문 문장은 비워도 된다(안내문 요약 요청).
   const problem = attachment && text.trim() === '' ? null : validateQuestion(text)
@@ -56,7 +58,8 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
         }}
       />
       {attachment && previewUrl && (
-        <div className="mb-2 flex items-center gap-3 rounded-2xl border border-line bg-white p-2 pr-3">
+        <div className="mb-2 rounded-2xl border border-line bg-white p-2 pr-3">
+        <div className="flex items-center gap-3">
           <img src={previewUrl} alt="첨부한 사진 미리보기" className="size-14 shrink-0 rounded-xl border border-line bg-canvas object-cover" />
           <p className="min-w-0 flex-1 text-sm text-ink-muted">
             사진 1장 · {attachment.type === 'image/png' ? 'PNG' : 'JPG'} · {formatFileSize(attachment.size)}
@@ -66,6 +69,22 @@ export function Composer({ text, onChange, onSend, busy, inputRef }: ComposerPro
           <Button type="button" variant="ghost" size="sm" disabled={busy} onClick={removeAttachment} aria-label="첨부한 사진 삭제">
             <Trash2 aria-hidden className="size-4" /> 삭제
           </Button>
+        </div>
+        <div className="mt-2 flex flex-col gap-1 border-t border-line pt-2 sm:flex-row sm:items-center sm:gap-3">
+          <label htmlFor={districtId} className="shrink-0 text-[13px] font-medium text-ink">배출 안내용 구·군 <span className="font-normal text-ink-subtle">(선택)</span></label>
+          <select
+            id={districtId}
+            value={effectiveDistrict(district)}
+            disabled={busy}
+            onChange={(e) => setImageDistrict(e.target.value)}
+            aria-describedby={`${districtId}-hint`}
+            className="h-10 min-w-0 rounded-control border border-line-strong bg-white px-3 text-sm text-ink focus-visible:outline-brand"
+          >
+            <option value="">선택 안 함</option>
+            {DISTRICTS.map((d) => <option key={d} value={d}>{d}</option>)}
+          </select>
+          <p id={`${districtId}-hint`} className="text-[12px] leading-snug text-ink-subtle">버릴 물건 사진이면 이 구·군 기준으로 안내해요. 고르지 않으면 필요할 때 물어봐요.</p>
+        </div>
         </div>
       )}
       <div className={cn(
