@@ -4,6 +4,7 @@ import { ApiError, fallbackMessage } from '@/api/errors'
 import type { ChatResponse } from '@/api/types'
 import { sendImageChat } from '@/api/image'
 import { maskChatText } from './chat-privacy'
+import { clearFeedback } from './feedback-store'
 import { DISTRICTS } from './conditions'
 import { clearAttachment, effectiveDistrict, getImageState, takeAttachment, toImageReply, type ImageReply } from './image-store'
 import { checkSession, expireSession, registerSessionPart, touchSession } from './session'
@@ -13,7 +14,7 @@ export { IDLE_LIMIT_MS } from './session' // NFR-003: 상담과 생활 조건이
 export const CONTEXT_TURNS = 5 // FR-005
 
 // 현재 상담 UI는 API의 구조화된 result를 사용하지 않는다.
-export type ChatReply = Omit<ChatResponse, 'result' | 'messageId'>
+export type ChatReply = Omit<ChatResponse, 'result'>
 
 export type Turn = {
   id: number
@@ -200,6 +201,7 @@ function safeError(error: unknown): ApiError {
 
 function safeReply(response: ChatResponse): ChatReply {
   return {
+    messageId: response.messageId, // 피드백(FR-019)에만 쓰는 답변 ID
     intent: response.intent,
     noEvidence: response.noEvidence,
     isMock: response.isMock,
@@ -254,6 +256,7 @@ function clearChat(notice: ChatNotice) {
   controller?.abort()
   sendingFile = null
   incoming = undefined
+  clearFeedback()
   setState({ turns: [], draft: '', homeQuestions: [], notice, revision: state.revision + 1 })
 }
 

@@ -8,6 +8,9 @@ export type ServerErrorCode =
   | 'NO_EVIDENCE'
   | 'SESSION_EXPIRED'
   | 'MAP_UNAVAILABLE'
+  | 'UNAUTHORIZED'
+  | 'FORBIDDEN'
+  | 'CONFLICT'
 
 /** 프론트 전용 코드. 서버가 만들지 않으며 계약에 포함하지 않는다. */
 export type ClientErrorCode = 'NETWORK_ERROR' | 'CLIENT_TIMEOUT' | 'ABORTED' | 'INVALID_RESPONSE' | 'MOCK_UNAVAILABLE' | 'UNKNOWN'
@@ -32,6 +35,7 @@ export class ApiError extends Error {
 
 const SERVER_CODES: readonly ServerErrorCode[] = [
   'INVALID_INPUT', 'TIMEOUT', 'AI_UNAVAILABLE', 'NO_EVIDENCE', 'SESSION_EXPIRED', 'MAP_UNAVAILABLE',
+  'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT',
 ]
 
 export function toApiErrorCode(code: unknown): ServerErrorCode | 'UNKNOWN' {
@@ -47,6 +51,9 @@ const FALLBACK_MESSAGE: Record<ApiErrorCode, string> = {
   NO_EVIDENCE: '관련 근거를 찾지 못해 답변을 드리기 어려워요.',
   SESSION_EXPIRED: '일정 시간 사용하지 않아 입력한 조건과 대화가 삭제됐어요. 다시 입력해 주세요.',
   MAP_UNAVAILABLE: '지도를 불러오지 못했어요. 목록은 그대로 볼 수 있어요.',
+  UNAUTHORIZED: '인증이 필요해요. 다시 로그인해 주세요.',
+  FORBIDDEN: '이 작업을 할 수 있는 권한이 없어요.',
+  CONFLICT: '이미 진행 중인 작업이 있어요. 끝난 뒤 다시 시도해 주세요.',
   NETWORK_ERROR: '네트워크 연결을 확인해 주세요.',
   ABORTED: '요청이 취소됐어요.',
   INVALID_RESPONSE: '응답 형식을 확인할 수 없어요. 잠시 후 다시 시도해 주세요.',

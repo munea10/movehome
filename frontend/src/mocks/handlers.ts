@@ -3,7 +3,9 @@ import type { ApiErrorBody } from '@/api/errors'
 import { benefitPreview, neighborhoodPreview } from '@/components/home/preview-data'
 import { benefitDetails } from './benefit-details'
 import { dataSourcePreview } from './data-sources'
+import { adminHandlers } from './admin'
 import { chatHandlers } from './chat'
+import { feedbackHandlers } from './feedback'
 import { imageHandlers } from './image'
 import { schoolHandlers } from './schools'
 
@@ -111,6 +113,8 @@ export const handlerGroups: Record<string, HttpHandler[]> = {
   image: imageHandlers,
   neighborhoods: [neighborhoods, neighborhoodCompare],
   schools: schoolHandlers,
+  feedback: feedbackHandlers,
+  admin: adminHandlers,
   benefits: [benefits, benefitDetail],
   dataSources: [dataSources],
 }

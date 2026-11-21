@@ -213,3 +213,36 @@ export type ImageChatResponse = MockMeta & {
       | { imageType: 'unknown'; notice: null; waste?: null }
     ))
 )
+
+// ── 답변 피드백 (FR-019, 계약 초안 미합의) ─────────────────────────
+/** 답변 ID와 도움 여부만 보낸다. 질문 원문·이미지·생활 조건·사용자 식별 정보는 보내지 않는다. */
+export type FeedbackRequest = { messageId: string; helpful: boolean }
+
+export type FeedbackResponse = MockMeta & { saved: boolean }
+
+// ── 관리자 데이터 갱신 (FR-018, 계약 초안 미합의) ─────────────────────
+/** 갱신 대상 데이터 종류. 코드값은 미확정(DATA-01~07 대응 제안). */
+export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schools' | 'documents'
+
+export type AdminLoginRequest = { username: string; password: string }
+
+/** 인증 결과. 세션(쿠키)은 서버가 관리하고 프론트는 비밀번호·토큰을 저장하지 않는다. */
+export type AdminLoginResponse = MockMeta & { authenticated: true }
+
+export type AdminJobStatus = 'queued' | 'running' | 'succeeded' | 'failed'
+
+export type AdminJob = MockMeta & {
+  jobId: string
+  dataset: AdminDatasetId
+  status: AdminJobStatus
+  /** 처리 건수. 성공 전이면 null */
+  processedCount: number | null
+  /** 완료(성공·실패) 시각(ISO 8601). 진행 중이면 null */
+  finishedAt: string | null
+  /** 성공한 뒤 서비스에 반영된 정보 기준일(ISO). 모르면 null */
+  baseDate: string | null
+  /** 실패 사유 코드(대문자·숫자·밑줄). 서버 오류 원문은 화면에 표시하지 않는다. */
+  failureCode: string | null
+  /** 실패했을 때 기존 데이터를 그대로 유지했는지(UC-008 E1). 실패가 아니면 null */
+  keptExistingData: boolean | null
+}
