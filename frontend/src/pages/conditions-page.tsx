@@ -224,16 +224,18 @@ export function ConditionsPage() {
             </ul>
             <p className="mt-4 flex items-start gap-2 text-sm leading-relaxed text-ink-muted">
               <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-dusty" />
-              동네 추천과 혜택 조회는 아직 개발 중이에요.
+              동네 추천은 아직 개발 중이에요. 지원 혜택 화면에서 구·군, 연령대, 가구 형태를 확인한 뒤 조회해 주세요.
             </p>
             {unchanged && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row">
-                {[ROUTES.neighborhoods, ROUTES.benefits].map((route) => (
-                  <Link key={route.path} to={route.path} className={buttonVariants({ variant: 'outline', size: 'md' })}>
-                    {route.navLabel} <span className="rounded-md bg-sand px-1.5 py-0.5 text-[11px] font-semibold text-sand-ink">개발 예정</span>
-                    <ArrowRight aria-hidden className="size-4" />
-                  </Link>
-                ))}
+                <Link to={ROUTES.neighborhoods.path} className={buttonVariants({ variant: 'outline', size: 'md' })}>
+                  {ROUTES.neighborhoods.navLabel} <span className="rounded-md bg-sand px-1.5 py-0.5 text-[11px] font-semibold text-sand-ink">개발 예정</span>
+                  <ArrowRight aria-hidden className="size-4" />
+                </Link>
+                <Link to={ROUTES.benefits.path} className={buttonVariants({ variant: 'outline', size: 'md' })}>
+                  {ROUTES.benefits.navLabel}
+                  <ArrowRight aria-hidden className="size-4" />
+                </Link>
               </div>
             )}
           </section>

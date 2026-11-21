@@ -36,6 +36,9 @@ function schedule() {
   }
 }
 
+/** 요청으로 세션 데이터가 생긴 경우에도 마지막 사용자 활동을 기준으로 확인한다. */
+export { schedule as scheduleSessionCheck }
+
 export function expireSession(reason: SessionExpiry) {
   stopTimer()
   // 초기화 콜백은 사용자 활동을 기록하지 않는다.
