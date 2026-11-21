@@ -1,14 +1,12 @@
 import { ArrowUp, ImagePlus, X } from 'lucide-react'
-import { useEffect, useId, useRef, useState, type FormEvent } from 'react'
+import { useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
+import { MAX_QUESTION, stageHomeQuestion } from '@/lib/chat-store'
 import { cn } from '@/lib/cn'
-import { setPendingAsk } from '@/lib/pending-ask'
-
-export const MAX_QUESTION = 500 // FR-001
-const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // FR-012
-const IMAGE_TYPES = ['image/jpeg', 'image/png']
+import { attachImage, getImageState, removeAttachment, subscribeImage } from '@/lib/image-store'
+import { IMAGE_ACCEPT } from '@/lib/image-upload'
 
 const FAQ = ['전입신고는 언제까지 해야 하나요?', '확정일자는 어디서 받나요?', '대형폐기물은 어떻게 버려요?', '청년이 받을 수 있는 혜택이 있나요?']
 
@@ -18,37 +16,22 @@ export function AskBox() {
   const hintId = useId()
   const fileRef = useRef<HTMLInputElement>(null)
   const [text, setText] = useState('')
-  const [image, setImage] = useState<File | null>(null)
-  const [preview, setPreview] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
+  // 첨부 사진은 상담과 같은 공통 저장소에 둔다: 같은 검증(형식·용량·손상·위장)을 거치고, 30분 미사용 때 함께 지워진다.
+  const { attachment: image, previewUrl: preview, attachError, checking } = useSyncExternalStore(subscribeImage, getImageState)
 
   const length = text.trim().length
   const tooLong = text.length > MAX_QUESTION
-  const canSubmit = (length > 0 || image !== null) && !tooLong
-
-  // 미리보기 URL은 메모리에만 두고, 교체·삭제·화면 이탈 시 해제한다.
-  const previewRef = useRef<string | null>(null)
-  useEffect(() => () => {
-    if (previewRef.current) URL.revokeObjectURL(previewRef.current)
-  }, [])
-  function setPreviewUrl(file: File | null) {
-    if (previewRef.current) URL.revokeObjectURL(previewRef.current)
-    previewRef.current = file ? URL.createObjectURL(file) : null
-    setPreview(previewRef.current)
-  }
+  const canSubmit = (length > 0 || image !== null) && !tooLong && !checking
 
   function pickImage(file: File | undefined) {
     if (!file) return
-    if (!IMAGE_TYPES.includes(file.type)) return setError('JPG 또는 PNG 사진만 올릴 수 있어요.')
-    if (file.size > MAX_IMAGE_BYTES) return setError('사진은 10MB 이하만 올릴 수 있어요.')
     setError(null)
-    setImage(file)
-    setPreviewUrl(file)
+    void attachImage(file)
   }
 
   function removeImage() {
-    setImage(null)
-    setPreviewUrl(null)
+    removeAttachment()
     if (fileRef.current) fileRef.current.value = ''
   }
 
@@ -56,8 +39,13 @@ export function AskBox() {
     e.preventDefault()
     if (tooLong) return setError(`질문은 ${MAX_QUESTION}자 이내로 입력해 주세요.`)
     if (!canSubmit) return setError('질문을 입력하거나 사진을 첨부해 주세요.')
-    setPendingAsk({ question: text.trim(), image: image ?? undefined, imageName: image?.name })
-    navigate(image ? ROUTES.image.path : ROUTES.chat.path)
+    // 사진은 공통 저장소에 남아 있고, 상담 화면에서 사용자가 확인한 뒤 보낸다. 질문 문장이 있으면 함께 보관한다.
+    if (image) {
+      if (length > 0) stageHomeQuestion(text, true)
+    } else if (!stageHomeQuestion(text)) {
+      return
+    }
+    navigate(ROUTES.chat.path)
   }
 
   return (
@@ -76,6 +64,7 @@ export function AskBox() {
         <textarea
           id={inputId}
           rows={2}
+          autoComplete="off"
           value={text}
           onChange={(e) => {
             setText(e.target.value)
@@ -93,7 +82,7 @@ export function AskBox() {
         {image && preview && (
           <div className="mx-3 mt-1 inline-flex items-center gap-3 rounded-xl border border-line bg-sky-50 py-1.5 pl-1.5 pr-2">
             <img src={preview} alt="" className="size-10 rounded-lg object-cover" />
-            <span className="max-w-[180px] truncate text-sm text-ink">{image.name}</span>
+            <span className="text-sm text-ink">사진 1장</span>
             <button
               type="button"
               onClick={removeImage}
@@ -109,11 +98,15 @@ export function AskBox() {
           <input
             ref={fileRef}
             type="file"
-            accept="image/jpeg,image/png"
+            accept={IMAGE_ACCEPT}
             className="sr-only"
             tabIndex={-1}
             aria-hidden
-            onChange={(e) => pickImage(e.target.files?.[0])}
+            onChange={(e) => {
+              const file = e.target.files?.[0]
+              e.target.value = '' // 같은 파일을 다시 고를 수 있게 한다.
+              pickImage(file)
+            }}
           />
           <Button variant="ghost" size="sm" onClick={() => fileRef.current?.click()} className="h-10">
             <ImagePlus aria-hidden className="size-[18px]" />
@@ -128,8 +121,8 @@ export function AskBox() {
         </div>
       </form>
 
-      <p id={hintId} role={error ? 'alert' : undefined} className={cn('mt-2.5 min-h-5 px-1 text-[13px]', error ? 'font-medium text-coral-ink' : 'text-ink-subtle')}>
-        {error ?? '안내문·고지서 사진도 물어볼 수 있어요 · JPG/PNG, 10MB 이하'}
+      <p id={hintId} role={error || attachError ? 'alert' : undefined} className={cn('mt-2.5 min-h-5 px-1 text-[13px]', error || attachError ? 'font-medium text-coral-ink' : 'text-ink-subtle')}>
+        {error ?? attachError ?? (checking ? '사진을 확인하는 중이에요…' : '안내문·고지서 사진도 물어볼 수 있어요 · JPG/PNG, 10MB 이하')}
       </p>
 
       <div className="mt-3 flex flex-wrap gap-2">

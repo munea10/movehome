@@ -85,6 +85,9 @@ export const ROUTES = {
   },
 } satisfies Record<string, RouteInfo>
 
+/** 혜택 상세 경로. 혜택 ID만 담으며 개인 조건은 넣지 않는다. */
+export const benefitDetailPath = (id: string) => `${ROUTES.benefits.path}/${encodeURIComponent(id)}`
+
 export const NAV_ITEMS = Object.values(ROUTES).filter((r): r is RouteInfo & { inNav: true } =>
   Boolean((r as RouteInfo).inNav),
 )
