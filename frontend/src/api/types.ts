@@ -29,6 +29,9 @@ export type LivingConditions = {
   district?: Code
 }
 
+/** GET /api/session/conditions. 서버 세션이 없으면 conditions: null(계약 초안, 미합의) */
+export type SessionConditionsResponse = MockMeta & { conditions: LivingConditions | null }
+
 export type Neighborhood = {
   id: string
   rank: number

@@ -63,7 +63,7 @@ function readJson(response: Response, text: string): unknown {
 }
 
 async function request(
-  method: 'GET' | 'POST' | 'PUT',
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE',
   path: string,
   body: Body,
   opts: JsonOptions | NoContentOptions = {},
@@ -136,7 +136,11 @@ export function apiPut(path: string, json: unknown, opts?: JsonOptions | NoConte
   return request('PUT', path, { json }, opts)
 }
 
-export const apiPostForm = <T>(path: string, form: FormData, opts?: JsonOptions) =>
+/** 본문 없는 204 응답만 성공으로 보는 삭제 요청 */
+export const apiDelete = (path: string, opts?: RequestOptions): Promise<void> =>
+  request('DELETE', path, undefined, { ...opts, responseType: 'no-content' }) as Promise<void>
+
+export const apiPostForm =<T>(path: string, form: FormData, opts?: JsonOptions) =>
   request('POST', path, { form }, { ...opts, timeoutMs: opts?.timeoutMs ?? REQUEST_TIMEOUT_MS.image }) as Promise<T>
 
 /** 비민감 검색 파라미터용. 생활 조건은 POST 본문으로 전송한다. */

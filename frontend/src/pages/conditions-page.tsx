@@ -2,8 +2,10 @@ import {
   ArrowRight, Baby, CalendarDays, Coffee, Dumbbell, Hospital, KeyRound, Library, RotateCcw, ShoppingCart,
   Store, TrainFront, Trees, User, Users, Ellipsis, CircleCheck, Info, type LucideIcon,
 } from 'lucide-react'
-import { useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { Link } from 'react-router-dom'
+import type { ApiError } from '@/api/errors'
+import { isMockEnabledFor } from '@/api/mock-config'
 import { ROUTES } from '@/app/routes'
 import { AmountInput } from '@/components/conditions/amount-input'
 import { CheckboxCards, RadioCards } from '@/components/conditions/option-cards'
@@ -15,7 +17,8 @@ import {
   evaluateConditions, summarize, type ConditionErrors, type FieldName,
 } from '@/lib/conditions'
 import {
-  getConditionsState, resetConditions, saveConditions, subscribeConditions, toggleFacility, updateDraft,
+  ensureConditionsRestored, getConditionsState, resetConditions, retryRestore, retryServerDelete, saveConditions, subscribeConditions,
+  toggleFacility, updateDraft,
 } from '@/lib/conditions-store'
 import { checkSession } from '@/lib/session'
 
@@ -39,14 +42,35 @@ function Section({ title, children }: { title: string; children: React.ReactNode
   )
 }
 
-/** 생활 조건 입력 (FR-006). 입력·검증·임시 저장까지만 하며 추천·혜택 결과는 아직 제공하지 않는다. */
+/** 코드를 알 수 없는 오류는 일반 안내만 붙인다(서버 원문은 쓰지 않음). */
+const errorDetail = (error: ApiError | null) => (!error || error.code === 'UNKNOWN' ? '잠시 후 다시 시도해 주세요.' : error.message)
+
+const STORAGE_TEXT = isMockEnabledFor('session')
+  ? '개발용 예시 모드에서는 현재 탭에만 임시로 보관해요(서버 저장 아님). 새로고침하거나 30분 동안 사용하지 않으면 지워요.'
+  : '서버의 임시 세션에 보관해서 새로고침해도 다시 불러와요. 30분 동안 사용하지 않거나 조건을 초기화하면 서버에서도 지워요.'
+
+/** 생활 조건 입력 (FR-006, UC-006). 입력·검증 후 서버 세션에 임시 저장한다. */
 export function ConditionsPage() {
-  const { draft, saved, savedKey, notice, revision } = useSyncExternalStore(subscribeConditions, getConditionsState)
+  const {
+    draft, saved, savedKey, notice, revision, restore, restoreError, saving, saveError, saveCount, deleteFailed,
+  } = useSyncExternalStore(subscribeConditions, getConditionsState)
   const [attemptedRevision, setAttemptedRevision] = useState<number>()
   const statusRef = useRef<HTMLElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
+  const focusAfterSave = useRef<number | null>(null)
 
-  useLayoutEffect(() => { checkSession() }, [])
+  useLayoutEffect(() => {
+    checkSession()
+    ensureConditionsRestored()
+  }, [])
+
+  // 저장 요청이 서버에서 확인되면 저장 결과로 초점을 옮긴다.
+  useEffect(() => {
+    if (focusAfterSave.current !== null && saveCount > focusAfterSave.current) {
+      focusAfterSave.current = null
+      statusRef.current?.focus()
+    }
+  }, [saveCount])
 
   const evaluated = evaluateConditions(draft)
   const errors: ConditionErrors = attemptedRevision === revision && !evaluated.ok ? evaluated.errors : {}
@@ -62,9 +86,10 @@ export function ConditionsPage() {
 
   function submit(e: FormEvent) {
     e.preventDefault()
+    const before = getConditionsState().saveCount
     const result = saveConditions()
     if (result.ok) {
-      if (result.changed) requestAnimationFrame(() => statusRef.current?.focus())
+      if (result.changed) focusAfterSave.current = before
       return
     }
     if (getConditionsState().revision !== revision) return
@@ -84,13 +109,28 @@ export function ConditionsPage() {
       <div className="mx-auto max-w-[820px] px-5 py-8 md:px-8 md:py-12">
         <h1 className="text-3xl font-bold tracking-[-0.02em] md:text-4xl">생활 조건 입력</h1>
         <p className="mt-3 text-[15px] leading-relaxed text-ink-muted">
-          동네 추천과 지원 혜택 조회에 함께 쓰는 조건이에요. 현재 탭에서 임시로 보관하고, 새로고침하거나 탭을 닫거나 30분 동안 사용하지 않으면 지워요.
+          동네 추천, 지원 혜택, 배출 안내에 함께 쓰는 조건이에요. {STORAGE_TEXT}
         </p>
 
-        {(notice === 'idle' || notice === 'session-expired') && (
+        {(notice === 'idle' || notice === 'session-expired' || notice === 'restored') && (
           <p role="status" className="mt-5 rounded-xl border border-line bg-sky-50 px-4 py-2.5 text-sm text-ink-muted">
-            {notice === 'idle' ? '30분 동안 사용하지 않아 입력한 조건을 지웠어요.' : '세션이 만료되어 입력한 조건을 지웠어요.'}
+            {notice === 'idle'
+              ? '30분 동안 사용하지 않아 입력한 조건을 지웠어요.'
+              : notice === 'session-expired'
+                ? '세션이 만료되어 저장했던 조건을 지웠어요. 다시 입력해 주세요.'
+                : '이전에 저장한 조건을 불러왔어요.'}
           </p>
+        )}
+        {restore === 'loading' && (
+          <p role="status" className="mt-5 text-sm text-ink-muted">저장한 조건이 있는지 확인하고 있어요…</p>
+        )}
+        {restore === 'error' && (
+          <div role="alert" className="mt-5 flex flex-col gap-3 rounded-xl border border-coral/40 bg-coral-50 px-4 py-3 text-sm text-coral-ink sm:flex-row sm:items-center">
+            <span>저장한 조건을 불러오지 못했어요. {errorDetail(restoreError)}</span>
+            {restoreError?.retryable && (
+              <Button type="button" variant="outline" size="sm" onClick={retryRestore} className="sm:ml-auto">다시 불러오기</Button>
+            )}
+          </div>
         )}
 
         <form ref={formRef} onSubmit={submit} noValidate className="mt-6 space-y-4" aria-label="생활 조건 입력">
@@ -196,12 +236,23 @@ export function ConditionsPage() {
               저장하지 않은 변경사항이 있어요. 동네 추천이나 지원 혜택으로 이동하려면 현재 조건을 다시 저장해 주세요.
             </p>
           )}
+          {saveError && (
+            <p role="alert" className="rounded-xl border border-coral/40 bg-coral-50 px-4 py-3 text-sm font-medium text-coral-ink">
+              조건을 저장하지 못했어요. {errorDetail(saveError)} {saveError.retryable ? '‘조건 저장’을 다시 눌러 주세요.' : ''}
+            </p>
+          )}
+          {deleteFailed && (
+            <div role="alert" className="flex flex-col gap-3 rounded-xl border border-coral/40 bg-coral-50 px-4 py-3 text-sm text-coral-ink sm:flex-row sm:items-center">
+              <span>화면의 조건은 지웠지만 서버에 저장된 조건을 지우지 못했어요. 30분이 지나면 서버에서도 자동으로 지워져요.</span>
+              <Button type="button" variant="outline" size="sm" onClick={retryServerDelete} className="sm:ml-auto">서버에서 다시 지우기</Button>
+            </div>
+          )}
           <div className="flex flex-col gap-3 pt-2 sm:flex-row sm:items-center">
             <Button type="button" variant="outline" size="lg" onClick={reset} className="sm:w-auto">
               <RotateCcw aria-hidden className="size-4" /> 조건 초기화
             </Button>
-            <Button type="submit" size="lg" disabled={unchanged} className="sm:ml-auto sm:min-w-44">
-              {unchanged ? (<><CircleCheck aria-hidden className="size-5" /> 저장됨</>) : '조건 저장'}
+            <Button type="submit" size="lg" disabled={unchanged || saving} className="sm:ml-auto sm:min-w-44">
+              {saving ? '저장 중…' : unchanged ? (<><CircleCheck aria-hidden className="size-5" /> 저장됨</>) : '조건 저장'}
             </Button>
           </div>
           <p role="status" className="min-h-5 text-sm text-ink-muted">{notice === 'reset' ? '입력한 조건을 모두 지웠어요.' : ''}</p>
@@ -224,7 +275,7 @@ export function ConditionsPage() {
             </ul>
             <p className="mt-4 flex items-start gap-2 text-sm leading-relaxed text-ink-muted">
               <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-dusty" />
-              동네 추천은 저장한 조건 전체를 사용해요. 지원 혜택 화면에서는 구·군, 연령대, 가구 형태를 확인한 뒤 조회해 주세요. 현재 결과는 개발용 예시예요.
+              동네 추천은 저장한 조건 전체를 사용해요. 지원 혜택 화면에는 저장한 구·군, 연령대, 가구 형태가 자동으로 채워지고, 사진 배출 안내에는 저장한 구·군을 써요. 추천·혜택 결과는 아직 실제 데이터와 연결되지 않았어요.
             </p>
             {unchanged && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row">

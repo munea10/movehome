@@ -1,27 +1,54 @@
-// 생활 조건 임시 저장소(FR-006, NFR-003).
-// - 입력 중인 값과 저장한 조건을 메모리에만 둔다. URL·localStorage·sessionStorage·콘솔에 남기지 않는다.
-// - 화면을 이동해도 유지되고, 상담과 같은 미사용 30분 정책(lib/session.ts)으로 지운다.
-// - "상담의 새 대화"는 대화만 지운다. 조건은 여기의 resetConditions 또는 세션 만료로만 지운다.
+// 생활 조건 저장소(FR-006, UC-006, NFR-003).
+// - 저장은 서버 세션(PUT /api/session/conditions, HttpOnly 쿠키)에 하고, 서버가 받은 뒤에만 '저장됨'으로 본다.
+//   화면 메모리에는 입력 초안과 마지막으로 저장한 값만 둔다. URL·localStorage·sessionStorage·콘솔에 남기지 않는다.
+// - 새로고침 뒤 처음 조건을 쓰는 화면에 들어가면 서버 세션에서 한 번 불러온다(UC-006 기본 흐름 1). 홈은 요청하지 않는다.
+//   사용자가 이미 입력을 시작했거나 저장했으면 불러온 값으로 덮어쓰지 않는다.
+// - 서버 요청(저장·삭제·세션 종료)은 순서대로 보내서, 초기화 뒤에 이전 저장이 늦게 반영되는 일이 없게 한다.
+// - "상담의 새 대화"는 대화만 지운다. 조건은 resetConditions 또는 세션 만료로 지운다.
+//   30분 미사용 만료 때는 서버 세션도 종료 요청한다. 서버가 SESSION_EXPIRED를 주면 서버 데이터는 이미 지워진 것이다.
+import { ApiError } from '@/api/errors'
+import {
+  deleteSessionConditions, endServerSession, fetchSessionConditions, safeSessionError, saveSessionConditions,
+} from '@/api/session'
 import type { LivingConditions } from '@/api/types'
 import {
   EMPTY_DRAFT, evaluateConditions, isEmptyDraft,
   type ConditionErrors, type ConditionsDraft,
 } from './conditions'
-import { checkSession, registerSessionPart, touchSession, type SessionExpiry } from './session'
+import { checkSession, expireSession, registerSessionPart, scheduleSessionCheck, touchSession, type SessionExpiry } from './session'
 
-type ConditionsNotice = SessionExpiry | 'reset' | null
+type ConditionsNotice = SessionExpiry | 'reset' | 'restored' | null
+type RestoreStatus = 'idle' | 'loading' | 'done' | 'error'
 type ConditionsState = {
   draft: ConditionsDraft
-  /** 검증을 통과해 저장한 조건. 이후 기능(추천·혜택)에 전달할 수 있는 값 */
+  /** 서버가 저장을 확인한 조건. 이후 기능(추천·혜택·배출 안내)이 읽는 값 */
   saved: LivingConditions | null
   /** 저장 당시 입력의 키. 현재 입력과 같으면 변경 사항이 없는 것 */
   savedKey: string
   notice: ConditionsNotice
+  restore: RestoreStatus
+  restoreError: ApiError | null
+  saving: boolean
+  saveError: ApiError | null
+  /** 저장에 성공할 때마다 1 증가(화면의 초점 이동용) */
+  saveCount: number
+  /** 초기화했지만 서버 삭제를 확인하지 못함 */
+  deleteFailed: boolean
   revision: number
 }
 
-let state: ConditionsState = { draft: EMPTY_DRAFT, saved: null, savedKey: '', notice: null, revision: 0 }
+const initial = (notice: ConditionsNotice, revision: number, restore: RestoreStatus): ConditionsState => ({
+  draft: EMPTY_DRAFT, saved: null, savedKey: '', notice, restore, restoreError: null,
+  saving: false, saveError: null, saveCount: 0, deleteFailed: false, revision,
+})
+
+let state = initial(null, 0, 'idle')
 const listeners = new Set<() => void>()
+/** 서버 세션에 이 탭이 저장한(또는 불러온) 조건이 남아 있을 수 있음 */
+let serverMayHaveData = false
+let restoreController: AbortController | null = null
+let saveController: AbortController | null = null
+let serverQueue: Promise<unknown> = Promise.resolve()
 
 export const getConditionsState = () => state
 export function subscribeConditions(listener: () => void) {
@@ -36,21 +63,136 @@ function setState(next: ConditionsState) {
   listeners.forEach((listener) => listener())
 }
 
-const hasData = () => state.saved !== null || !isEmptyDraft(state.draft)
-
-function clear(notice: ConditionsNotice) {
-  setState({ draft: EMPTY_DRAFT, saved: null, savedKey: '', notice, revision: state.revision + 1 })
+/** 서버 요청을 보낸 순서대로 처리한다. 앞 요청이 실패해도 다음 요청은 보낸다. */
+function enqueue<T>(task: () => Promise<T>): Promise<T> {
+  const run = serverQueue.then(task, task)
+  serverQueue = run.catch(() => undefined)
+  return run
 }
 
-const unregister = registerSessionPart({ hasData, expire: clear })
+const hasData = () => state.saved !== null || !isEmptyDraft(state.draft) || serverMayHaveData
+
+function clear(notice: ConditionsNotice) {
+  restoreController?.abort()
+  restoreController = null
+  // 진행 중인 저장은 취소하지 않고 결과만 버린다. 뒤이은 삭제 요청이 저장 다음에 서버에 도착하도록 하기 위해서다.
+  saveController = null
+  setState(initial(notice, state.revision + 1, 'done'))
+}
+
+function expire(reason: SessionExpiry) {
+  serverMayHaveData = false
+  clear(reason)
+  // 브라우저에서 만료를 먼저 알아챈 경우 서버 세션도 지운다(멱등 요청, 실패해도 서버가 30분 뒤 스스로 지운다).
+  if (reason === 'idle') void enqueue(() => endServerSession()).catch(() => undefined)
+}
+
+const unregister = registerSessionPart({ hasData, expire })
 import.meta.hot?.dispose(unregister)
 
+// ── 서버 세션에서 불러오기 ─────────────────────────────────
+function draftFrom(c: LivingConditions): ConditionsDraft {
+  const monthly = c.housingType === 'monthly'
+  return {
+    workLocation: c.workLocation,
+    householdType: c.householdType,
+    housingType: monthly ? 'monthly' : 'jeonse',
+    deposit: monthly && c.budget.depositMax !== null ? String(c.budget.depositMax) : '',
+    monthlyRent: monthly && c.budget.monthlyRentMax !== null ? String(c.budget.monthlyRentMax) : '',
+    jeonse: !monthly && c.budget.depositMax !== null ? String(c.budget.depositMax) : '',
+    facilities: [...c.facilities],
+    ageGroup: c.ageGroup ?? '',
+    district: c.district ?? '',
+  }
+}
+
+/** 키 순서와 무관하게 같은 값인지 비교한다. */
+function sameValue(a: unknown, b: unknown): boolean {
+  if (Array.isArray(a) || Array.isArray(b)) {
+    return Array.isArray(a) && Array.isArray(b) && a.length === b.length && a.every((v, i) => sameValue(v, b[i]))
+  }
+  if (typeof a === 'object' && a !== null && typeof b === 'object' && b !== null) {
+    const ka = Object.keys(a)
+    const kb = Object.keys(b)
+    return ka.length === kb.length && ka.every((k) => Object.hasOwn(b, k) && sameValue((a as Record<string, unknown>)[k], (b as Record<string, unknown>)[k]))
+  }
+  return a === b
+}
+
+/** 서버가 준 값을 화면 규칙으로 다시 검증한다. 형식이 다르거나 정리 결과가 달라지면 쓰지 않는다. */
+function parseRestored(value: unknown): LivingConditions | null {
+  if (typeof value !== 'object' || value === null) return null
+  const candidate = value as LivingConditions
+  if (candidate.housingType !== 'monthly' && candidate.housingType !== 'jeonse') return null
+  if (typeof candidate.budget !== 'object' || candidate.budget === null || !Array.isArray(candidate.facilities)) return null
+  const evaluated = evaluateConditions(draftFrom(candidate))
+  if (!evaluated.ok || !sameValue(evaluated.conditions, value)) return null
+  return evaluated.conditions
+}
+
+/** 조건을 쓰는 화면(생활 조건·혜택·동네 추천·상담)에 들어왔을 때 호출한다. 페이지를 불러온 뒤 한 번만 자동 요청하고, 실패하면 화면의 다시 시도로만 재요청한다. */
+export function ensureConditionsRestored() {
+  if (state.restore !== 'idle') return
+  checkSession()
+  const controller = new AbortController()
+  restoreController = controller
+  const revision = state.revision
+  setState({ ...state, restore: 'loading', restoreError: null })
+  void (async () => {
+    try {
+      const value = await fetchSessionConditions({ signal: controller.signal })
+      if (restoreController !== controller || state.revision !== revision) return
+      restoreController = null
+      if (value === null) {
+        setState({ ...state, restore: 'done' })
+        return
+      }
+      const conditions = parseRestored(value)
+      if (!conditions) {
+        setState({ ...state, restore: 'error', restoreError: safeSessionError(new ApiError(200, 'INVALID_RESPONSE', '')) })
+        return
+      }
+      serverMayHaveData = true
+      if (state.saved !== null || state.saving) {
+        // 불러오는 사이에 사용자가 저장했다면 그 값이 최신이다(곧 서버에 반영됨).
+        setState({ ...state, restore: 'done' })
+        return
+      }
+      const key = JSON.stringify(conditions)
+      // 입력을 시작한 초안은 덮어쓰지 않는다. 비어 있을 때만 저장값으로 채운다.
+      const draft = isEmptyDraft(state.draft) ? draftFrom(conditions) : state.draft
+      setState({ ...state, saved: conditions, savedKey: key, draft, restore: 'done', notice: 'restored' })
+      scheduleSessionCheck()
+    } catch (error) {
+      if (restoreController !== controller || state.revision !== revision) return
+      restoreController = null
+      const failure = safeSessionError(error)
+      if (failure.code === 'SESSION_EXPIRED') {
+        serverMayHaveData = false
+        if (hasData()) expireSession('session-expired')
+        else setState({ ...state, restore: 'done', notice: 'session-expired' })
+        return
+      }
+      setState({ ...state, restore: 'error', restoreError: failure })
+    }
+  })()
+}
+
+export function retryRestore() {
+  if (state.restore !== 'error') return
+  touchSession()
+  setState({ ...state, restore: 'idle', restoreError: null })
+  ensureConditionsRestored()
+}
+
+// ── 입력 ─────────────────────────────────────────────────
 export function updateDraft(patch: Partial<ConditionsDraft>) {
   if (checkSession()) return
   setState({
     ...state,
     draft: { ...state.draft, ...patch },
-    notice: state.notice === 'reset' ? null : state.notice,
+    notice: state.notice === 'reset' || state.notice === 'restored' ? null : state.notice,
+    saveError: null,
   })
   touchSession()
 }
@@ -61,24 +203,71 @@ export function toggleFacility(code: string) {
   updateDraft({ facilities: facilities.includes(code) ? facilities.filter((f) => f !== code) : [...facilities, code] })
 }
 
+// ── 저장 ─────────────────────────────────────────────────
 type SaveResult = { ok: true; changed: boolean } | { ok: false; errors: ConditionErrors }
 
-/** 검증을 통과한 조건만 저장한다. 이미 같은 내용으로 저장돼 있으면 다시 저장하지 않는다. */
+/**
+ * 검증을 통과한 조건만 서버 세션에 저장한다. 이미 같은 내용으로 저장돼 있으면 다시 보내지 않는다.
+ * changed: true면 저장 요청을 시작한 것이고, 결과는 상태(saving·saved·saveError)로 알린다.
+ */
 export function saveConditions(): SaveResult {
   checkSession()
   const result = evaluateConditions(state.draft)
   if (!result.ok) return result
-  const saved = result.conditions
-  const key = JSON.stringify(saved)
+  const conditions = result.conditions
+  const key = JSON.stringify(conditions)
   if (state.saved && state.savedKey === key) return { ok: true, changed: false }
-  setState({ ...state, saved, savedKey: key, notice: null })
+  if (state.saving) return { ok: true, changed: false }
+  const controller = new AbortController()
+  saveController = controller
+  const revision = state.revision
+  setState({ ...state, saving: true, saveError: null, notice: null })
   touchSession()
+  void enqueue(async () => {
+    try {
+      await saveSessionConditions(conditions, { signal: controller.signal })
+      if (saveController !== controller || state.revision !== revision) return
+      saveController = null
+      serverMayHaveData = true
+      setState({ ...state, saved: conditions, savedKey: key, saving: false, saveError: null, saveCount: state.saveCount + 1 })
+    } catch (error) {
+      if (saveController !== controller || state.revision !== revision) return
+      saveController = null
+      const failure = safeSessionError(error)
+      if (failure.code === 'SESSION_EXPIRED') {
+        expireSession('session-expired')
+        return
+      }
+      setState({ ...state, saving: false, saveError: failure })
+    }
+  })
   return { ok: true, changed: true }
 }
 
-/** 입력과 저장된 조건을 모두 지운다(상담 대화는 지우지 않는다). */
+// ── 초기화 ───────────────────────────────────────────────
+function deleteOnServer(revision: number) {
+  void enqueue(async () => {
+    try {
+      await deleteSessionConditions()
+      serverMayHaveData = false
+      if (state.revision === revision && state.deleteFailed) setState({ ...state, deleteFailed: false })
+    } catch {
+      if (state.revision === revision) setState({ ...state, deleteFailed: true })
+    }
+  })
+}
+
+/** 입력과 저장된 조건을 지우고 서버 세션의 조건도 삭제한다(상담 대화는 지우지 않는다). 화면에서는 즉시 지운다. */
 export function resetConditions() {
   if (checkSession()) return
   clear('reset')
   touchSession()
+  // 불러오는 중이었거나 저장 중이었을 수 있으므로 항상 서버 삭제를 요청한다(세션이 없으면 서버는 아무것도 하지 않음).
+  deleteOnServer(state.revision)
+}
+
+export function retryServerDelete() {
+  if (!state.deleteFailed) return
+  touchSession()
+  deleteOnServer(state.revision)
 }

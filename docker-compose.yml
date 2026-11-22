@@ -1,0 +1,55 @@
+# 로컬 개발용 PostgreSQL·ChromaDB(+선택: API). Apple Silicon(arm64)·Linux(amd64) 공통 이미지.
+#   docker compose --env-file backend/.env up -d postgres chroma      # DB만
+#   docker compose --env-file backend/.env --profile api up -d --build  # API까지
+# 데이터는 이름 있는 볼륨(movehome_pgdata, movehome_chroma)에 남는다. `down -v`는 데이터를 지우므로 쓰지 않는다.
+name: movehome
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: movehome
+      POSTGRES_DB: movehome
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?backend/.env에 POSTGRES_PASSWORD를 설정하세요}
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - movehome_pgdata:/var/lib/postgresql/data
+      - ./backend/docker/postgres-init.sql:/docker-entrypoint-initdb.d/10-test-db.sql:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U movehome -d movehome"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    restart: unless-stopped
+
+  chroma:
+    image: chromadb/chroma:1.5.9
+    environment:
+      ANONYMIZED_TELEMETRY: "FALSE"
+    ports:
+      - "127.0.0.1:8001:8000"
+    volumes:
+      - movehome_chroma:/data
+    restart: unless-stopped
+
+  api:
+    profiles: ["api"]
+    build: ./backend
+    env_file: backend/.env
+    environment:
+      DATABASE_URL: postgresql://movehome:${POSTGRES_PASSWORD}@postgres:5432/movehome
+      CHROMA_HOST: chroma
+      CHROMA_PORT: "8000"
+    ports:
+      - "127.0.0.1:8000:8000"
+    depends_on:
+      postgres:
+        condition: service_healthy
+      chroma:
+        condition: service_started
+    restart: unless-stopped
+
+volumes:
+  movehome_pgdata:
+  movehome_chroma:

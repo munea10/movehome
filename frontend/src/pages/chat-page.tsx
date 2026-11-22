@@ -10,6 +10,7 @@ import {
   acceptHomeQuestion, askChat, askImage, chooseDistrict, dismissHomeQuestion, getChatState, resetChat, retryChat, sendHomeQuestion,
   setChatDraft, subscribeChat,
 } from '@/lib/chat-store'
+import { ensureConditionsRestored } from '@/lib/conditions-store'
 import { getImageState, subscribeImage } from '@/lib/image-store'
 
 /** UI-01 AI 정착 상담 (FR-001~005). */
@@ -36,6 +37,9 @@ export function ChatPage() {
   }, [key])
 
   useLayoutEffect(scrollToLatest, [turns, homeQuestions])
+
+  // 사진 배출 안내의 기본 구·군은 저장한 생활 조건을 쓴다. 새로고침 뒤에도 서버 세션에서 불러온다.
+  useEffect(() => { ensureConditionsRestored() }, [])
 
   useEffect(() => {
     const panel = messagesRef.current

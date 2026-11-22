@@ -8,6 +8,7 @@ import { chatHandlers } from './chat'
 import { feedbackHandlers } from './feedback'
 import { imageHandlers } from './image'
 import { schoolHandlers } from './schools'
+import { sessionHandlers } from './session'
 
 // 실제 비즈니스 로직(추천 점수, 혜택 필터링, 의도 분류)은 백엔드 책임이다.
 // 여기서는 조건을 해석하지 않고 계약 형식의 고정 예시만 돌려준다. 모든 응답에 isMock: true.
@@ -109,6 +110,7 @@ const dataSources = http.get('*/api/data-sources', async () => {
 
 /** 기능별 핸들러 묶음. 새 기능을 연동할 때 여기에 추가한다. */
 export const handlerGroups: Record<string, HttpHandler[]> = {
+  session: sessionHandlers,
   chat: chatHandlers,
   image: imageHandlers,
   neighborhoods: [neighborhoods, neighborhoodCompare],

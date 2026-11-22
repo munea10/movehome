@@ -1,0 +1,95 @@
+"""요청·응답 스키마. 생활 조건(FR-006) 서버 검증은 프론트 lib/conditions.ts의 규칙과 같다.
+
+코드값과 금액 범위는 API 계약 미확정 상태의 임시 값이다(docs/API_CONTRACT.md).
+"""
+import re
+import unicodedata
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
+
+HOUSEHOLD_TYPES = ("single", "couple", "with-children", "other")
+HOUSING_TYPES = ("monthly", "jeonse")
+FACILITIES = ("subway-area", "mart", "convenience-store", "park", "hospital", "library", "gym", "cafe")
+AGE_GROUPS = ("under-19", "19-34", "35-49", "50-64", "65-plus")
+DISTRICTS = (
+    "강서구", "금정구", "기장군", "남구", "동구", "동래구", "부산진구", "북구",
+    "사상구", "사하구", "서구", "수영구", "연제구", "영도구", "중구", "해운대구",
+)
+LIMITS = {"deposit": (0, 50_000), "monthlyRent": (1, 500), "jeonse": (100, 100_000)}
+MAX_LOCATION = 30
+_LOCATION_CHARS = re.compile(r"^[가-힣A-Za-z0-9\s·\-().]+$")
+_HAS_LETTER = re.compile(r"[가-힣A-Za-z]")
+
+
+class Strict(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=False)
+
+
+class Budget(Strict):
+    depositMax: StrictInt | None
+    monthlyRentMax: StrictInt | None
+
+
+class LivingConditions(Strict):
+    workLocation: str
+    householdType: Literal["single", "couple", "with-children", "other"]
+    housingType: Literal["monthly", "jeonse"]
+    budget: Budget
+    facilities: list[Literal["subway-area", "mart", "convenience-store", "park", "hospital", "library", "gym", "cafe"]] = Field(min_length=1, max_length=len(FACILITIES))
+    ageGroup: Literal["under-19", "19-34", "35-49", "50-64", "65-plus"] | None = None
+    district: Literal[DISTRICTS] | None = None  # type: ignore[valid-type]
+
+    @field_validator("workLocation")
+    @classmethod
+    def _location(cls, value: str) -> str:
+        text = re.sub(r"\s+", " ", unicodedata.normalize("NFC", value)).strip()
+        if not text or len(text) > MAX_LOCATION or not _LOCATION_CHARS.match(text) or not _HAS_LETTER.search(text):
+            raise ValueError("invalid location")
+        return text
+
+    @field_validator("facilities")
+    @classmethod
+    def _unique(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value):
+            raise ValueError("duplicate facility")
+        # 저장 순서를 정해 두어 같은 조건이면 같은 값이 되게 한다(프론트와 동일).
+        return [code for code in FACILITIES if code in value]
+
+    @model_validator(mode="after")
+    def _budget(self) -> "LivingConditions":
+        deposit, rent = self.budget.depositMax, self.budget.monthlyRentMax
+        if self.housingType == "monthly":
+            ok = deposit is not None and rent is not None and _within(deposit, "deposit") and _within(rent, "monthlyRent")
+        else:  # 전세: 현 계약 초안에서는 전세금 상한을 depositMax에 담고 monthlyRentMax는 null
+            ok = deposit is not None and rent is None and _within(deposit, "jeonse")
+        if not ok:
+            raise ValueError("invalid budget")
+        return self
+
+    def to_session(self) -> dict:
+        """세션 저장·응답 형식. 선택하지 않은 연령대·구·군은 필드를 생략한다(계약 초안)."""
+        return self.model_dump(exclude_none=False, exclude={"ageGroup", "district"}) | (
+            {"ageGroup": self.ageGroup} if self.ageGroup else {}
+        ) | ({"district": self.district} if self.district else {})
+
+
+def _within(value: int, name: str) -> bool:
+    low, high = LIMITS[name]
+    return low <= value <= high
+
+
+class ConditionsResponse(BaseModel):
+    conditions: dict | None
+
+
+class ErrorBody(BaseModel):
+    code: str
+    message: str
+    retryable: bool
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok", "degraded"]
+    database: Literal["ok", "unavailable", "not_configured"]
+    vectorStore: Literal["ok", "unavailable", "not_configured"]

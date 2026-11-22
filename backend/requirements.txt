@@ -1,0 +1,7 @@
+# 실행 의존성(검증한 버전으로 고정). Python 3.11 이상.
+fastapi==0.165.0
+uvicorn==0.54.0
+pydantic-settings==2.16.3
+psycopg[binary,pool]==3.3.9
+psycopg-pool==3.3.3
+chromadb==1.5.9

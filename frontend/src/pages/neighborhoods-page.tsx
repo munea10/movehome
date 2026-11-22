@@ -10,7 +10,7 @@ import { Button, buttonVariants } from '@/components/ui/button'
 import { MockBadge } from '@/components/ui/mock-badge'
 import { EmptyState, ErrorState } from '@/components/ui/state-views'
 import { evaluateConditions, summarize } from '@/lib/conditions'
-import { getConditionsState, subscribeConditions } from '@/lib/conditions-store'
+import { ensureConditionsRestored, getConditionsState, subscribeConditions } from '@/lib/conditions-store'
 import {
   conditionsKey, getNeighborhoodState, MAX_COMPARE, MIN_COMPARE, requestCompare, requestRecommendation, subscribeNeighborhoods, toggleCompare,
   type NeighborhoodNotice,
@@ -26,12 +26,16 @@ const NOTICE_TEXT: Record<Exclude<NeighborhoodNotice, null>, string> = {
 /** 동네 추천과 지도(FR-007·008). 추천 점수 계산은 하지 않고 서버(현재는 Mock)가 준 결과를 보여 준다. */
 export function NeighborhoodsPage() {
   const { status, result, error, notice, compareIds } = useSyncExternalStore(subscribeNeighborhoods, getNeighborhoodState)
-  const { saved, draft } = useSyncExternalStore(subscribeConditions, getConditionsState)
+  const { saved, draft, restore } = useSyncExternalStore(subscribeConditions, getConditionsState)
   const [selected, setSelected] = useState<string>()
   const [tooFewShown, setTooFewShown] = useState(false)
   const navigate = useNavigate()
+  const restoring = !saved && restore === 'loading'
 
-  useLayoutEffect(() => { checkSession() }, [])
+  useLayoutEffect(() => {
+    checkSession()
+    ensureConditionsRestored()
+  }, [])
 
   const loading = status === 'loading'
   const items = result?.response.neighborhoods ?? []
@@ -56,7 +60,7 @@ export function NeighborhoodsPage() {
       <div className="mx-auto max-w-[1200px] px-5 py-8 md:px-8 md:py-12">
         <h1 className="text-3xl font-bold tracking-[-0.02em] md:text-4xl">동네 추천</h1>
         <p className="mt-3 max-w-3xl text-[15px] leading-relaxed text-ink-muted">
-          저장한 생활 조건으로 살펴볼 만한 동네 3곳을 추천 이유와 함께 보여 드려요. 조건은 현재 탭에서 임시로 보관하고, 새로고침하거나 30분 동안 사용하지 않으면 지워요.
+          저장한 생활 조건으로 살펴볼 만한 동네 3곳을 추천 이유와 함께 보여 드려요. 추천 결과는 현재 탭에만 두고, 30분 동안 사용하지 않으면 지워요.
         </p>
 
         {notice && <p role="status" className="mt-5 rounded-xl border border-line bg-sky-50 px-4 py-2.5 text-sm text-ink-muted">{NOTICE_TEXT[notice]}</p>}
@@ -80,6 +84,8 @@ export function NeighborhoodsPage() {
                 </Button>
               </div>
             </>
+          ) : restoring ? (
+            <p role="status" className="mt-3 text-sm text-ink-muted">저장한 생활 조건이 있는지 확인하고 있어요…</p>
           ) : (
             <div className="mt-3 flex flex-col items-start gap-3">
               <p className="flex items-start gap-2 text-sm leading-relaxed text-ink-muted">
@@ -95,7 +101,7 @@ export function NeighborhoodsPage() {
           <h2 id="nb-results" className="text-xl font-bold">추천 결과</h2>
           <div aria-live="polite" className="mt-4 space-y-4">
             {status === 'idle' && !result && saved && <EmptyState text="‘동네 추천받기’를 누르면 결과가 여기에 표시돼요. 아직 추천하지 않았어요." />}
-            {status === 'idle' && !result && !saved && <EmptyState text="생활 조건을 저장하면 동네를 추천받을 수 있어요." />}
+            {status === 'idle' && !result && !saved && !restoring && <EmptyState text="생활 조건을 저장하면 동네를 추천받을 수 있어요." />}
             {loading && (
               <div role="status" aria-label="동네를 찾는 중" className="grid gap-4 lg:grid-cols-2">
                 <div aria-hidden className="h-72 animate-pulse rounded-card bg-white" />

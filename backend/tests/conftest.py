@@ -1,0 +1,98 @@
+"""테스트 공통 설정. 모든 테스트 데이터는 합성 값이며 실제 사용자 정보가 아니다.
+
+- API 테스트는 DB·ChromaDB 없이 실행된다(가짜 시계로 세션 만료 확인).
+- DB 테스트는 TEST_DATABASE_URL(환경변수 또는 backend/.env)의 테스트 DB에 임시 스키마를 만들어 쓰고 끝나면 그 스키마만 지운다.
+  개발 DB(DATABASE_URL)는 건드리지 않는다. 설정이 없으면 건너뛰고, REQUIRE_DB_TESTS=1이면 실패로 처리한다(CI).
+"""
+import os
+import secrets
+from pathlib import Path
+
+import psycopg
+import pytest
+from fastapi.testclient import TestClient
+from psycopg.rows import dict_row
+
+from app.config import Settings
+from app.main import create_app
+from app.sessions import SessionStore
+
+ALLOWED_ORIGIN = "http://localhost:5173"
+
+
+class FakeClock:
+    def __init__(self) -> None:
+        self.now = 1_000.0
+
+    def __call__(self) -> float:
+        return self.now
+
+    def advance(self, seconds: float) -> None:
+        self.now += seconds
+
+
+def make_settings(**overrides) -> Settings:
+    values = {"app_env": "test", "database_url": None, "chroma_host": None, "chroma_persist_dir": None, "cors_origins": ALLOWED_ORIGIN}
+    values.update(overrides)
+    return Settings(_env_file=None, **values)
+
+
+@pytest.fixture
+def clock() -> FakeClock:
+    return FakeClock()
+
+
+@pytest.fixture
+def store(clock: FakeClock) -> SessionStore:
+    return SessionStore(30 * 60, clock=clock)
+
+
+@pytest.fixture
+def client(store: SessionStore):
+    app = create_app(make_settings(), sessions=store)
+    with TestClient(app, base_url="http://testserver") as c:
+        yield c
+
+
+def _env_value(name: str) -> str | None:
+    if os.environ.get(name):
+        return os.environ[name]
+    env = Path(__file__).resolve().parents[1] / ".env"
+    if env.exists():
+        for line in env.read_text(encoding="utf-8").splitlines():
+            if line.startswith(f"{name}="):
+                return line.split("=", 1)[1].strip() or None
+    return None
+
+
+@pytest.fixture(scope="session")
+def test_database_url() -> str:
+    url = _env_value("TEST_DATABASE_URL")
+    if not url:
+        if os.environ.get("REQUIRE_DB_TESTS") == "1":
+            pytest.fail("REQUIRE_DB_TESTS=1인데 TEST_DATABASE_URL이 없습니다.")
+        pytest.skip("TEST_DATABASE_URL이 없어 PostgreSQL 테스트를 건너뜁니다.")
+    return url
+
+
+@pytest.fixture
+def pg_schema(test_database_url: str):
+    """테스트 전용 임시 스키마 이름과 그 스키마를 기본 검색 경로로 쓰는 연결 문자열."""
+    name = f"t_{secrets.token_hex(6)}"
+    with psycopg.connect(test_database_url, autocommit=True) as admin:
+        admin.execute(f'CREATE SCHEMA "{name}"')
+    try:
+        yield name, f"{test_database_url}{'&' if '?' in test_database_url else '?'}options=-csearch_path%3D{name}"
+    finally:
+        with psycopg.connect(test_database_url, autocommit=True) as admin:
+            admin.execute(f'DROP SCHEMA "{name}" CASCADE')
+
+
+@pytest.fixture
+def db_conn(pg_schema):
+    from app.db.migrate import migrate
+
+    _, url = pg_schema
+    with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
+        migrate(conn)
+        yield conn

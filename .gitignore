@@ -24,6 +24,8 @@ venv/
 *.key
 
 # Database / Vector DB
+# 로컬 PostgreSQL·ChromaDB 데이터(backend/scripts/local-services.sh)
+backend/.local/
 *.db
 *.sqlite
 *.sqlite3

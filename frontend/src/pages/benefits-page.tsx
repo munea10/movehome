@@ -14,7 +14,7 @@ import {
 } from '@/lib/benefits-store'
 import { cn } from '@/lib/cn'
 import { AGE_OPTIONS, DISTRICTS, HOUSEHOLD_OPTIONS } from '@/lib/conditions'
-import { getConditionsState, subscribeConditions } from '@/lib/conditions-store'
+import { ensureConditionsRestored, getConditionsState, subscribeConditions } from '@/lib/conditions-store'
 import { checkSession } from '@/lib/session'
 
 const FIELD_LABEL: Record<FilterKey, string> = { district: '전입 예정 구·군', ageGroup: '연령대', householdType: '가구 형태' }
@@ -39,11 +39,15 @@ const selectOptions: Record<FilterKey, readonly { code: string; label: string }[
 /** 지원 혜택 목록(FR-010). 조건에 맞는 혜택 후보를 보여 줄 뿐 실제 지원 대상 여부는 판단하지 않는다. */
 export function BenefitsPage() {
   const { filter, touched, status, result, error, notice, revision } = useSyncExternalStore(subscribeBenefits, getBenefitState)
-  const { saved } = useSyncExternalStore(subscribeConditions, getConditionsState)
+  const { saved, restore } = useSyncExternalStore(subscribeConditions, getConditionsState)
   const [attemptedRevision, setAttemptedRevision] = useState<number>()
   const formRef = useRef<HTMLFormElement>(null)
 
-  useLayoutEffect(() => { checkSession() }, [])
+  useLayoutEffect(() => {
+    checkSession()
+    // 새로고침 직후에도 서버 세션에 저장한 생활 조건으로 조회 조건을 채운다(직접 바꾼 항목은 그대로 둔다).
+    ensureConditionsRestored()
+  }, [])
 
   const loading = status === 'loading'
   const missing = attemptedRevision === revision ? missingFields(filter) : []
@@ -71,7 +75,7 @@ export function BenefitsPage() {
       <div className="mx-auto max-w-[1000px] px-5 py-8 md:px-8 md:py-12">
         <h1 className="text-3xl font-bold tracking-[-0.02em] md:text-4xl">지원 혜택</h1>
         <p className="mt-3 text-[15px] leading-relaxed text-ink-muted">
-          전입 예정 구·군, 연령대, 가구 형태를 고르면 관련 지원 혜택 후보를 보여 드려요. 입력한 조건은 현재 탭에서 임시로 보관하고, 새로고침하거나 30분 동안 사용하지 않으면 지워요.
+          전입 예정 구·군, 연령대, 가구 형태를 고르면 관련 지원 혜택 후보를 보여 드려요. 이 화면의 조회 조건과 결과는 현재 탭에만 두고, 30분 동안 사용하지 않으면 지워요.
         </p>
 
         {notice && (
@@ -83,8 +87,10 @@ export function BenefitsPage() {
           {saved ? (
             <p className="mt-2 flex items-start gap-2 text-[13px] leading-relaxed text-ink-muted">
               <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-dusty" />
-              조회에 사용할 값을 확인하고 비어 있는 항목은 직접 골라 주세요. 여기서 고른 값은 생활 조건에 저장되지 않아요.
+              저장한 생활 조건의 값을 자동으로 채웠어요. 비어 있는 항목은 직접 골라 주세요. 여기서 고른 값은 생활 조건에 저장되지 않고, 직접 바꾼 항목은 생활 조건이 바뀌어도 그대로 둬요.
             </p>
+          ) : restore === 'loading' ? (
+            <p role="status" className="mt-2 text-[13px] text-ink-muted">저장한 생활 조건이 있는지 확인하고 있어요…</p>
           ) : (
             <p className="mt-2 flex items-start gap-2 text-[13px] leading-relaxed text-ink-muted">
               <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-dusty" />

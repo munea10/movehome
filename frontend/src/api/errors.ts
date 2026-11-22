@@ -11,6 +11,7 @@ export type ServerErrorCode =
   | 'UNAUTHORIZED'
   | 'FORBIDDEN'
   | 'CONFLICT'
+  | 'NOT_IMPLEMENTED'
 
 /** 프론트 전용 코드. 서버가 만들지 않으며 계약에 포함하지 않는다. */
 export type ClientErrorCode = 'NETWORK_ERROR' | 'CLIENT_TIMEOUT' | 'ABORTED' | 'INVALID_RESPONSE' | 'MOCK_UNAVAILABLE' | 'UNKNOWN'
@@ -35,7 +36,7 @@ export class ApiError extends Error {
 
 const SERVER_CODES: readonly ServerErrorCode[] = [
   'INVALID_INPUT', 'TIMEOUT', 'AI_UNAVAILABLE', 'NO_EVIDENCE', 'SESSION_EXPIRED', 'MAP_UNAVAILABLE',
-  'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT',
+  'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT', 'NOT_IMPLEMENTED',
 ]
 
 export function toApiErrorCode(code: unknown): ServerErrorCode | 'UNKNOWN' {
@@ -54,6 +55,7 @@ const FALLBACK_MESSAGE: Record<ApiErrorCode, string> = {
   UNAUTHORIZED: '인증이 필요해요. 다시 로그인해 주세요.',
   FORBIDDEN: '이 작업을 할 수 있는 권한이 없어요.',
   CONFLICT: '이미 진행 중인 작업이 있어요. 끝난 뒤 다시 시도해 주세요.',
+  NOT_IMPLEMENTED: '아직 실제 서버에 연결되지 않은 기능이에요.',
   NETWORK_ERROR: '네트워크 연결을 확인해 주세요.',
   ABORTED: '요청이 취소됐어요.',
   INVALID_RESPONSE: '응답 형식을 확인할 수 없어요. 잠시 후 다시 시도해 주세요.',

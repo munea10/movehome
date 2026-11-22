@@ -1,0 +1,11 @@
+[project]
+name = "movehome-backend"
+version = "0.1.0"
+description = "MoveHome(무브홈) FastAPI 백엔드"
+requires-python = ">=3.11"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["."]
+addopts = "-ra"
+filterwarnings = ["ignore::DeprecationWarning:chromadb.*"]

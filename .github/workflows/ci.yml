@@ -1,0 +1,84 @@
+# PR마다 프론트 빌드·린트와 백엔드 테스트(실제 PostgreSQL·ChromaDB 서비스 컨테이너)를 실행한다.
+name: CI
+
+on:
+  pull_request:
+    branches: [develop, main]
+  push:
+    branches: [develop]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm run lint
+      - name: Build (Mock 모드)
+        run: npm run build
+      - name: Build (실제 API 모드, MSW 제외)
+        run: npm run build
+        env:
+          VITE_USE_MOCK: "false"
+
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: movehome
+          # CI 전용 일회용 컨테이너의 비밀번호(실제 환경 값 아님)
+          POSTGRES_PASSWORD: ci-only-password
+          POSTGRES_DB: movehome_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U movehome -d movehome_test"
+          --health-interval 5s --health-timeout 3s --health-retries 20
+      chroma:
+        image: chromadb/chroma:1.5.9
+        env:
+          ANONYMIZED_TELEMETRY: "FALSE"
+        ports:
+          - 8001:8000
+    env:
+      TEST_DATABASE_URL: postgresql://movehome:ci-only-password@localhost:5432/movehome_test
+      REQUIRE_DB_TESTS: "1"
+      CHROMA_TEST_HOST: localhost
+      CHROMA_TEST_PORT: "8001"
+      ANONYMIZED_TELEMETRY: "FALSE"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - name: ChromaDB 준비 대기
+        run: |
+          for i in $(seq 1 30); do
+            curl -fsS http://localhost:8001/api/v2/heartbeat && exit 0
+            sleep 2
+          done
+          exit 1
+      - run: python -m pytest -q
