@@ -1,5 +1,6 @@
 import { createBrowserRouter, Navigate } from 'react-router-dom'
 import { AppLayout } from '@/components/layout/app-layout'
+import { AdminPage } from '@/pages/admin-page'
 import { BenefitDetailPage } from '@/pages/benefit-detail-page'
 import { BenefitsPage } from '@/pages/benefits-page'
 import { ChatPage } from '@/pages/chat-page'
@@ -13,7 +14,7 @@ import { PlaceholderPage } from '@/pages/placeholder-page'
 import { SchoolsPage } from '@/pages/schools-page'
 import { ROUTES } from './routes'
 
-const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path, ROUTES.compare.path, ROUTES.schools.path, ROUTES.image.path]
+const IMPLEMENTED_PATHS: string[] = [ROUTES.chat.path, ROUTES.conditions.path, ROUTES.benefits.path, ROUTES.dataSources.path, ROUTES.neighborhoods.path, ROUTES.compare.path, ROUTES.schools.path, ROUTES.image.path, ROUTES.admin.path]
 
 export const router = createBrowserRouter([
   {
@@ -30,6 +31,7 @@ export const router = createBrowserRouter([
       { path: ROUTES.compare.path, element: <NeighborhoodComparePage /> }, // UI-04 구현됨(Mock 연동)
       { path: ROUTES.schools.path, element: <SchoolsPage /> }, // UI-07 구현됨(Mock 연동)
       { path: ROUTES.dataSources.path, element: <DataSourcesPage /> }, // UI-08 구현됨(Mock 연동)
+      { path: ROUTES.admin.path, element: <AdminPage /> }, // UI-09 구현됨(Mock, 일반 메뉴 미노출)
       { path: `${ROUTES.benefits.path}/:benefitId`, element: <BenefitDetailPage /> },
       ...Object.values(ROUTES)
         .filter((route) => !IMPLEMENTED_PATHS.includes(route.path))

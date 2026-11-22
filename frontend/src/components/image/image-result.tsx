@@ -3,6 +3,7 @@ import { useId, useState } from 'react'
 import { Button } from '@/components/ui/button'
 import { MockBadge } from '@/components/ui/mock-badge'
 import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
+import { FeedbackBar } from '@/components/chat/feedback-bar'
 import { SourceList } from '@/components/chat/source-list'
 import type { ImageReply } from '@/lib/image-store'
 import type { Turn } from '@/lib/chat-store'
@@ -149,6 +150,8 @@ export function ImageAnswer({ turn, onRetry, onChooseDistrict }: { turn: Turn; o
                     요약에 빠지거나 다른 내용이 있을 수 있어요. 기한과 신청 방법은 안내문 원문이나 담당 기관에서 꼭 확인해 주세요.
                   </p>
                 )}
+                {/* 구·군을 고르기 전의 되묻기는 최종 답변이 아니므로 평가를 받지 않는다. */}
+                {!reply.needsDistrict && <FeedbackBar messageId={reply.messageId} />}
               </>
             )}
           </article>

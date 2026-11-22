@@ -103,6 +103,8 @@ export function clearAttachment() {
 // ── 분석 결과(화면 보관용) ────────────────────────────────
 /** 화면에 보관하는 결과. 응답 원본 대신 표시에 필요한 값만, 번호 형식은 가려서 둔다. */
 export type ImageReply = {
+  /** 피드백(FR-019)에만 쓰는 답변 ID */
+  messageId: string
   imageType: ImageChatResponse['imageType']
   noEvidence: boolean
   isMock: boolean
@@ -118,6 +120,7 @@ export type ImageReply = {
 export function toImageReply(response: ImageChatResponse): ImageReply {
   const mask = (text: string) => maskChatText(text)
   return {
+    messageId: response.messageId,
     imageType: response.imageType,
     noEvidence: response.noEvidence,
     isMock: response.isMock === true,

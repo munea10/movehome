@@ -3,6 +3,7 @@ import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
 import { canChooseDistrict, isRetryableTurn, type Turn } from '@/lib/chat-store'
 import { INTENT_LABEL } from '@/lib/chat-intent'
 import { ImageAnswer } from '@/components/image/image-result'
+import { FeedbackBar } from './feedback-bar'
 import { IntentAction } from './intent-action'
 import { SourceList } from './source-list'
 
@@ -93,6 +94,7 @@ function AssistantBlock({ turn, onRetry }: { turn: Turn; onRetry?: () => void })
                 <p className="mt-3 whitespace-pre-line break-words text-[15px] leading-[1.75] text-ink">{response.answer}</p>
                 <SourceList sources={response.sources} isMock={response.isMock === true} />
                 <IntentAction response={response} />
+                <FeedbackBar messageId={response.messageId} />
               </>
             )}
           </article>
