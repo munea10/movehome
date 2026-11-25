@@ -4,6 +4,7 @@
 """
 import re
 import unicodedata
+from datetime import date
 from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, field_validator, model_validator
@@ -81,6 +82,51 @@ def _within(value: int, name: str) -> bool:
 
 # 로그에 남겨도 되는 요청 필드 이름(사용자가 만든 키와 구분하는 허용 목록)
 SCHEMA_FIELDS = frozenset(LivingConditions.model_fields) | frozenset(Budget.model_fields)
+
+
+class BenefitQuery(Strict):
+    """혜택 조회 조건(FR-010). 세 값이 모두 필요하다."""
+    district: Literal[DISTRICTS]  # type: ignore[valid-type]
+    ageGroup: Literal["under-19", "19-34", "35-49", "50-64", "65-plus"]
+    householdType: Literal["single", "couple", "with-children", "other"]
+
+
+class BenefitItem(BaseModel):
+    id: str
+    title: str
+    agency: str
+    level: Literal["city", "district"]
+    target: str
+    summary: str
+    applyMethod: str
+    url: str
+    baseDate: date | None
+
+
+class BenefitListResponse(BaseModel):
+    items: list[BenefitItem]
+    isCityWideFallback: bool
+
+
+class BenefitDetailResponse(BenefitItem):
+    content: str
+    contact: str | None
+    applyPeriod: str | None
+    notice: str
+
+
+class DataSourceItem(BaseModel):
+    id: str
+    name: str
+    agency: str
+    usageTerms: str
+    updateCycle: str | None
+    baseDate: date | None
+    url: str
+
+
+class DataSourceListResponse(BaseModel):
+    items: list[DataSourceItem]
 
 
 class ConditionsResponse(BaseModel):

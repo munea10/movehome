@@ -12,8 +12,9 @@ import subprocess
 import sys
 
 import pytest
+from chromadb.errors import InvalidArgumentError, NotFoundError
 
-from app.vector_store import CITY_WIDE, Chunk, RAGRetriever, VectorStore, connect_chroma
+from app.vector_store import CITY_WIDE, Chunk, RAGRetriever, VectorStore, VectorStoreIncompatible, connect_chroma
 
 DIM = 64
 
@@ -103,6 +104,89 @@ def test_delete_document(local_store):
     assert local_store.count() == 2
 
 
+def _one(base_date=None, embedding=(1.0, 0.0, 0.0)):
+    return Chunk("a", "d", "합성", list(embedding), "t", "https://example.org/d", "p", CITY_WIDE, "c", base_date)
+
+
+def check_index_safety(client, name):
+    """실제 색인 전 필수 검증: 기준일 잔존, 거리 방식, 임베딩 모델·차원(기존 컬렉션은 그대로 유지)."""
+    store = VectorStore(client, name, embedding_model="model-a")
+    store.upsert([_one("2020-01-01")])
+    assert store.search([1.0, 0.0, 0.0], top_k=1)[0].base_date == "2020-01-01"
+    store.upsert([_one(None)])
+    assert store.search([1.0, 0.0, 0.0], top_k=1)[0].base_date is None  # 이전 기준일이 남지 않는다.
+    assert store.search([5.0, 0.0, 0.0], top_k=1)[0].score == pytest.approx(1.0, abs=1e-4)  # 크기와 무관한 코사인
+
+    # 다른 모델(모델 미지정 포함)·차원은 명시적으로 거부하고 기존 자료를 바꾸지 않는다.
+    for other in ("model-b", None):
+        with pytest.raises(VectorStoreIncompatible):
+            VectorStore(client, name, embedding_model=other).upsert([_one()])
+    same = VectorStore(client, name, embedding_model="model-a")  # 다시 열기
+    with pytest.raises(VectorStoreIncompatible):
+        same.upsert([_one(embedding=(1.0, 0.0))])
+    with pytest.raises(VectorStoreIncompatible):
+        same.search([1.0, 0.0], top_k=1)
+    with pytest.raises(ValueError):
+        same.upsert([_one(), _one(embedding=(1.0, 0.0))])
+    assert same.count() == 1
+
+
+def check_l2_collection_rejected(client, name):
+    legacy = client.create_collection(name, embedding_function=None, metadata={"owner": "legacy"})  # 기본 거리 L2
+    legacy.upsert(ids=["x"], embeddings=[[3.0, 0.0, 0.0]], documents=["합성"], metadatas=[{"document_id": "d"}])
+    store = VectorStore(client, name)
+    with pytest.raises(VectorStoreIncompatible):
+        store.search([1.0, 0.0, 0.0], top_k=1)
+    with pytest.raises(VectorStoreIncompatible):
+        store.upsert([_one()])
+    again = client.get_collection(name, embedding_function=None)
+    assert again.count() == 1 and again.metadata == {"owner": "legacy"}  # 기존 컬렉션은 그대로다.
+
+
+def check_emptied_collection_keeps_dimension(client, name):
+    """문서를 모두 지운 컬렉션은 저장된 벡터가 없어도 처음 차원을 유지한다."""
+    VectorStore(client, name, embedding_model="model-a").upsert([_one(embedding=(1.0, 0.0))])
+    VectorStore(client, name, embedding_model="model-a").delete_document("d")
+    store = VectorStore(client, name, embedding_model="model-a")
+    assert store.count() == 0
+    with pytest.raises(VectorStoreIncompatible):
+        store.upsert([_one(embedding=(1.0, 0.0, 0.0))])
+    assert store.count() == 0
+    with pytest.raises(VectorStoreIncompatible):
+        VectorStore(client, name, embedding_model="model-b").upsert([_one(embedding=(1.0, 0.0))])
+    store.upsert([_one(embedding=(0.0, 1.0))])  # 같은 차원은 다시 쓸 수 있다.
+    assert store.search([0.0, 1.0], top_k=1)[0].score == pytest.approx(1.0, abs=1e-4)
+
+
+def test_only_dimension_errors_are_converted(local_store, monkeypatch):
+    class Broken:
+        message = ""
+
+        def get(self, **kwargs):
+            return {"embeddings": []}
+
+        def upsert(self, **kwargs):
+            raise InvalidArgumentError(self.message)
+
+    broken = Broken()
+    monkeypatch.setattr(local_store, "_col", lambda: broken)
+    monkeypatch.setattr(local_store, "_dimension", None)
+    for message, expected in (
+        ("Collection expecting embedding with dimension of 3, got 2", VectorStoreIncompatible),
+        ("Expected metadata to be a non-empty dict", InvalidArgumentError), ("", InvalidArgumentError),
+    ):
+        broken.message = message
+        with pytest.raises(expected):
+            local_store.upsert([_one(embedding=(1.0, 0.0))])
+
+
+def test_index_safety_local(tmp_path):
+    client = connect_chroma(host=None, port=0, persist_dir=str(tmp_path / "chroma"))
+    check_index_safety(client, "safety")
+    check_l2_collection_rejected(client, "legacy_l2")
+    check_emptied_collection_keeps_dimension(client, "emptied")
+
+
 def test_retriever_threshold_and_district_filter(local_store):
     retriever = RAGRetriever(local_store, EMB, top_k=5, min_score=0.6)
     result = retriever.retrieve("전입신고 준비물 신분증 임대차계약서", district="해운대구")
@@ -131,6 +215,22 @@ def test_persistence_across_processes(tmp_path):
     assert run("write")["count"] == 1
     again = run("read")  # 새 프로세스에서 다시 열기
     assert again["count"] == 1 and again["meta"][0]["source_url"] == "https://example.org/p1"
+
+
+@pytest.mark.skipif(not os.environ.get("CHROMA_TEST_HOST"), reason="CHROMA_TEST_HOST가 없어 HTTP 서버 테스트를 건너뜁니다.")
+def test_index_safety_http():
+    client = connect_chroma(host=os.environ["CHROMA_TEST_HOST"], port=int(os.environ.get("CHROMA_TEST_PORT", "8001")), persist_dir=None)
+    name = f"test_{secrets.token_hex(4)}"
+    try:
+        check_index_safety(client, name)
+        check_l2_collection_rejected(client, f"{name}_l2")
+        check_emptied_collection_keeps_dimension(client, f"{name}_empty")
+    finally:
+        for created in (name, f"{name}_l2", f"{name}_empty"):
+            try:
+                client.delete_collection(created)  # 이 테스트가 만든 컬렉션만 지운다.
+            except NotFoundError:
+                pass
 
 
 @pytest.mark.skipif(not os.environ.get("CHROMA_TEST_HOST"), reason="CHROMA_TEST_HOST가 없어 HTTP 서버 테스트를 건너뜁니다.")

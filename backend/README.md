@@ -7,6 +7,8 @@
 | REST API, 요청 검증, 공통 오류, 안전한 로깅, CORS·출처 확인 | `app/main.py`, `app/routes/`, `app/errors.py`, `app/middleware.py` | COMP-02 Backend API |
 | 익명 서버 세션(생활 조건·최근 대화 5턴) | `app/sessions.py`, `app/routes/session.py` | COMP-02·03 |
 | PostgreSQL 연결 풀·마이그레이션·Repository | `app/db/`, `app/repositories.py` | COMP-13 RDB Repository |
+| 공공데이터 수집·정제·적재(DATA-01) | `app/collectors/`, `app/cli.py` | COMP-11 DataCollector |
+| 혜택 목록·상세, 데이터 출처 | `app/routes/benefits.py`, `app/routes/data_sources.py` | COMP-05 BenefitService |
 | ChromaDB 저장·Top-k 검색, RAGRetriever 인터페이스 | `app/vector_store.py` | COMP-09, COMP-14 |
 | 개인정보 마스킹, 비밀번호 해시 | `app/privacy.py`, `app/security.py` | NFR-003·007, AI-REQ-03 |
 
@@ -66,9 +68,10 @@ VITE_USE_MOCK=false VITE_API_BASE_URL=http://localhost:8000 npm run dev
 | `CORS_ORIGINS` | 예 | 허용할 프론트 출처(쉼표 구분, 와일드카드 불가) |
 | `SESSION_COOKIE_SECURE` | 운영 필수 | HTTPS 운영에서 `true`(운영 환경에서 false면 시작하지 않음) |
 | `SESSION_IDLE_MINUTES` | 아니요 | 세션 미사용 만료(기본 30) |
+| `DATA_GO_KR_SERVICE_KEY` | 수집할 때 | 공공데이터포털 일반 인증키. 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않음 |
 | `APP_ENV`, `LOG_LEVEL` | 아니요 | `production`이면 API 문서 비활성 |
 
-다음 연동 단계에서 필요한 API Key(현재 코드에서 읽지 않음): LLM/VLM API Key, 임베딩 API Key, 공공데이터포털 서비스키, NEIS 교육정보 개방 포털 인증키, 카카오 REST API 키(서버용). 카카오맵 JavaScript 키는 프론트용 공개 키로 별도 관리한다.
+다음 연동 단계에서 필요한 API Key(현재 코드에서 읽지 않음): LLM/VLM API Key, 임베딩 API Key, NEIS 교육정보 개방 포털 인증키, 카카오 REST API 키(서버용). 카카오맵 JavaScript 키는 프론트용 공개 키로 별도 관리한다.
 
 ## 테스트
 ```bash
@@ -82,10 +85,42 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 |---|---|
 | `POST/DELETE /api/session`, `GET/PUT/DELETE /api/session/conditions` | 구현(서버 세션) |
 | `GET /api/health`, `GET /api/health/live` | 구현 |
+| `POST /api/benefits`, `GET /api/benefits/{id}` | 구현(수집한 DATA-01만 조회). 한 번도 수집하지 않았으면 503 `SERVICE_UNAVAILABLE` |
+| `GET /api/data-sources` | 구현(DATA-01~07, 실제 수집 상태 표시) |
 | `/api/admin/*` | 관리자 인증 구현 전이라 항상 403 `FORBIDDEN`(Mock 인증·클라이언트 표시를 신뢰하지 않음) |
-| `/api/chat`, `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/benefits`, `/api/benefits/{id}`, `/api/schools/search`, `/api/data-sources`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
+| `/api/chat`, `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/schools/search`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
 
 오류 응답은 항상 `{code, message, retryable}`이며 메시지는 코드별 고정 문구다(요청 값을 되돌려주지 않음). 검증 실패는 400 `INVALID_INPUT`.
+
+## 공공데이터 수집 (DATA-01 공공서비스 혜택)
+1. [공공데이터포털 15113968](https://www.data.go.kr/data/15113968/openapi.do)에 로그인해 활용신청(무료, 자동승인)하고 마이페이지에서 일반 인증키를 확인한다.
+2. `backend/.env`에 `DATA_GO_KR_SERVICE_KEY=인증키`를 넣는다(Encoding·Decoding 중 아무거나, 따옴표 없이). 커밋·공유하지 않는다.
+3. 마이그레이션 후 수집한다. 여러 번 실행해도 안전하며 주 1회 예약 실행에도 같은 명령을 쓴다.
+```bash
+.venv/bin/python -m app.db.migrate
+.venv/bin/python -m app.cli collect benefits --dry-run   # 저장하지 않고 건수·기관·구분 값만 확인
+.venv/bin/python -m app.cli collect benefits             # 실제 적재(종료 코드: 성공 0, 실패 1, 설정 없음 2)
+```
+- 공식 명세: `GET https://api.odcloud.kr/api/gov24/v3/{serviceList,serviceDetail,supportConditions}`(page, perPage, serviceKey). 이용허락범위 제한 없음, 개발계정 하루 10,000회(2026-11-25 확인).
+- 소관기관명이 `부산광역시` 또는 `부산광역시 <구·군>`인 서비스만 적재한다. 산하 기관·교육청이나 시 이름이 없는 구·군은 추정하지 않고 "소관 판별 보류"로 건수만 보고한다.
+- 자격·금액·기한은 원문 그대로 저장한다. 대상연령(JA0110·0111)과 가구상황(JA04xx)에서 확인되는 코드만 저장하고, 비어 있으면 제한 없음·미확인으로 보아 목록에서 제외하지 않는다.
+- 세 목록이 완전하고 서로 맞을 때만 한 트랜잭션으로 반영한다. 페이지 간 전체 건수 변화, 행 수 불일치, 중복·빈 ID, 부산 소관 행이 한 목록에라도 없거나 목록·상세의 소관(부산시·구·군)이 다름, 명세 항목 이름 누락, 명세와 다른 자료형(문자 항목의 객체·배열·숫자, 연령의 문자열·불리언 등), 같은 항목이 절반 넘게 비어 있음이면 실패다(`SOURCE_CHANGED`·`SOURCE_PARTIAL`·`SOURCE_INCOMPLETE`·`SOURCE_BAD_TYPE`). 빈 결과·건수 급감(기존의 절반 미만)·형식 오류 20% 초과도 반영하지 않는다. 실패하면 기존 데이터·활성 상태·최근 수집일을 유지하므로 나중에 다시 실행한다. 행이 있고 값만 비어 있으면 원천에서 실제로 빈 것으로 보고 반영한다. 더 이상 제공되지 않는 서비스는 지우지 않고 조회에서만 제외한다.
+- 대상연령이 없는 혜택은 목록에 `※ 연령 조건 확인 필요`, 종료일이 명확히 지난 회차는 `※ 접수 기간 지남(날짜까지)`을 붙이고 뒤에 보여 준다(한국 날짜 기준, 상시·불명확·날짜 역전은 판단하지 않음). 저장된 원문은 바꾸지 않는다.
+- 결과 건수와 실패 코드는 `collection_jobs`(stats, failure_code)에 남는다. 요청 URL·인증키·응답 원문은 남기지 않는다.
+
+## 데이터 출처·이용 조건 (NFR-010)
+| ID | 데이터 | 제공 기관 | 이용 조건(2026-11-25 공식 페이지) | 상태 |
+|---|---|---|---|---|
+| DATA-01 | [대한민국 공공서비스(혜택) 정보](https://www.data.go.kr/data/15113968/openapi.do) | 행정안전부 | 이용허락범위 제한 없음 | 수집기 구현 |
+| DATA-02 | [아파트 전월세 실거래가 자료](https://www.data.go.kr/data/15126474/openapi.do) | 국토교통부 | 이용허락범위 제한 없음 | 미수집 |
+| DATA-03 | [도시철도 역정보](https://www.data.go.kr/data/3077187/fileData.do) | 부산교통공사 | 이용허락범위 제한 없음 | 미수집 |
+| DATA-04 | [전국생활쓰레기배출정보표준데이터](https://www.data.go.kr/data/15025450/standard.do) | 행정안전부(지자체 등록) | 이용허락범위 제한 없음 | 미수집 |
+| DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한 없음, 출처 표시 | 미수집 |
+| DATA-06 | 카카오맵·로컬 API | 카카오 | 이용약관 저장·캐시 범위 확인 전 | 미연동 |
+| DATA-07 | 정착 안내 문서 | 부산시·구·군 | 문서별 공공누리 유형 확인 전 | 미수집 |
+
+## Vector Store 색인 규칙
+실제 색인 전에 컬렉션의 거리 방식(cosine)·임베딩 모델·차원을 확인하고 다르면 `VectorStoreIncompatible`로 거부한다. 기존 컬렉션은 지우지 않으며 모델을 바꿀 때는 `CHROMA_COLLECTION`에 새 버전 이름을 쓴다. 임베딩 모델이 정해지지 않아 실제 색인은 하지 않았다.
 
 ## 세션 정책
 - 일반 사용자는 회원가입 없이 무작위 토큰 쿠키(HttpOnly, SameSite=Lax, Path=/api, 만료일 없는 세션 쿠키)로 구분한다. 서버는 토큰의 SHA-256 값만 보관한다.

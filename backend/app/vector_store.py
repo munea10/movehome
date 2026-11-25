@@ -6,14 +6,20 @@
 """
 import logging
 import math
-from collections.abc import Sequence
+import re
+from collections.abc import Iterator, Sequence
+from contextlib import contextmanager
 from dataclasses import dataclass
 from typing import Protocol
 
 import chromadb
 from chromadb.config import Settings as ChromaSettings
+from chromadb.errors import InvalidArgumentError, NotFoundError
 
 logger = logging.getLogger("movehome.vector")
+
+# ChromaDB 1.5.9: "Collection expecting embedding with dimension of 3, got 2"
+_DIMENSION_ERROR = re.compile(r"expecting embedding with dimension of (\d+), got (\d+)")
 
 CITY_WIDE = "부산광역시"  # 부산시 전체 대상 문서의 지역 값
 
@@ -29,7 +35,7 @@ class Chunk:
     provider: str
     region: str  # 구·군 이름 또는 CITY_WIDE
     category: str
-    base_date: str | None = None  # ISO 날짜. 모르면 None(메타데이터에서 생략)
+    base_date: str | None = None  # ISO 날짜. 모르면 None
 
 
 @dataclass(frozen=True)
@@ -50,6 +56,10 @@ class VectorStoreUnavailable(Exception):
     pass
 
 
+class VectorStoreIncompatible(Exception):
+    """기존 컬렉션의 거리 방식·임베딩 모델·차원이 맞지 않음. 기존 컬렉션은 지우거나 바꾸지 않고, 새 이름(버전)의 컬렉션을 쓴다."""
+
+
 def connect_chroma(*, host: str | None, port: int, persist_dir: str | None) -> chromadb.ClientAPI | None:
     settings = ChromaSettings(anonymized_telemetry=False)  # 외부 사용 통계 전송 끔
     if host:
@@ -60,20 +70,57 @@ def connect_chroma(*, host: str | None, port: int, persist_dir: str | None) -> c
 
 
 class VectorStore:
-    def __init__(self, client: chromadb.ClientAPI, collection: str):
+    def __init__(self, client: chromadb.ClientAPI, collection: str, *, embedding_model: str | None = None):
+        """embedding_model: 벡터를 만든 모델 이름(제공자·버전 포함). 컬렉션에 기록하고 다른 모델의 벡터가 섞이지 않게 한다."""
         self._client = client
         self._name = collection
+        self._model = embedding_model
         self._collection = None
+        self._dimension: int | None = None
 
     def _col(self):
         if self._collection is None:
             try:
-                self._collection = self._client.get_or_create_collection(
-                    self._name, embedding_function=None, metadata={"hnsw:space": "cosine"}
-                )
+                collection = self._open()
+                space = ((collection.configuration_json or {}).get("hnsw") or {}).get("space")
+                model = (collection.metadata or {}).get("embedding_model")
             except Exception as exc:  # noqa: BLE001 - 연결 오류 종류가 클라이언트 모드마다 다르다.
                 raise VectorStoreUnavailable(type(exc).__name__) from exc
+            # 점수는 1 - 코사인 거리이므로 L2 등 다른 거리의 컬렉션에서는 값이 틀린다(기존 컬렉션의 거리는 나중에 바꿀 수 없다).
+            if space != "cosine":
+                raise VectorStoreIncompatible(f"컬렉션의 거리 방식({space})이 cosine이 아닙니다. 새 컬렉션 이름을 사용하세요.")
+            if model != self._model:
+                raise VectorStoreIncompatible(f"컬렉션의 임베딩 모델({model})이 현재 모델({self._model})과 다릅니다. 새 컬렉션 이름을 사용하세요.")
+            self._collection = collection
         return self._collection
+
+    def _open(self):
+        try:
+            # 이미 있으면 설정을 바꾸지 않고 그대로 연다.
+            return self._client.get_collection(self._name, embedding_function=None)
+        except NotFoundError:
+            metadata = {"hnsw:space": "cosine"} | ({"embedding_model": self._model} if self._model else {})
+            return self._client.get_or_create_collection(self._name, embedding_function=None, metadata=metadata)
+
+    @contextmanager
+    def _dimension_errors(self) -> Iterator[None]:
+        """문서를 모두 지운 컬렉션도 처음 정해진 차원을 유지하지만 저장된 벡터로는 알 수 없다. 서버의 차원 불일치 오류만 공통 오류로 바꾼다."""
+        try:
+            yield
+        except InvalidArgumentError as exc:
+            found = _DIMENSION_ERROR.search(str(exc))
+            if not found or found.group(1) == found.group(2):
+                raise  # 다른 입력 오류는 그대로 알린다.
+            raise VectorStoreIncompatible(
+                f"임베딩 차원({found.group(2)})이 컬렉션 차원({found.group(1)})과 다릅니다. 새 컬렉션 이름을 사용하세요."
+            ) from exc
+
+    def _check_dimension(self, size: int) -> None:
+        if self._dimension is None:
+            stored = self._col().get(limit=1, include=["embeddings"])["embeddings"]
+            self._dimension = len(stored[0]) if len(stored) else None
+        if size == 0 or (self._dimension is not None and size != self._dimension):
+            raise VectorStoreIncompatible(f"임베딩 차원({size})이 컬렉션 차원({self._dimension})과 다릅니다. 새 컬렉션 이름을 사용하세요.")
 
     def ping(self) -> bool:
         try:
@@ -91,12 +138,16 @@ class VectorStore:
                 raise ValueError("출처 URL은 http(s) 주소여야 합니다.")
             if not all(math.isfinite(v) for v in c.embedding):
                 raise ValueError("임베딩에 유한하지 않은 값이 있습니다.")
-        self._col().upsert(
-            ids=[c.id for c in chunks],
-            embeddings=[list(map(float, c.embedding)) for c in chunks],
-            documents=[c.text for c in chunks],
-            metadatas=[_metadata(c) for c in chunks],
-        )
+            if len(c.embedding) != len(chunks[0].embedding):
+                raise ValueError("한 번에 저장하는 임베딩의 차원이 서로 다릅니다.")
+        self._check_dimension(len(chunks[0].embedding))
+        with self._dimension_errors():
+            self._col().upsert(
+                ids=[c.id for c in chunks],
+                embeddings=[list(map(float, c.embedding)) for c in chunks],
+                documents=[c.text for c in chunks],
+                metadatas=[_metadata(c) for c in chunks],
+            )
         return len(chunks)
 
     def delete_document(self, document_id: str) -> None:
@@ -108,34 +159,35 @@ class VectorStore:
     def search(self, embedding: Sequence[float], *, top_k: int = 5, regions: Sequence[str] | None = None, category: str | None = None) -> list[SearchHit]:
         if not 1 <= top_k <= 20:
             raise ValueError("top_k는 1~20 사이여야 합니다.")
+        self._check_dimension(len(embedding))
         filters = []
         if regions:
             filters.append({"region": {"$in": list(regions)}})
         if category:
             filters.append({"category": category})
         where = None if not filters else filters[0] if len(filters) == 1 else {"$and": filters}
-        result = self._col().query(
-            query_embeddings=[list(map(float, embedding))], n_results=top_k, where=where,
-            include=["documents", "metadatas", "distances"],
-        )
+        with self._dimension_errors():
+            result = self._col().query(
+                query_embeddings=[list(map(float, embedding))], n_results=top_k, where=where,
+                include=["documents", "metadatas", "distances"],
+            )
         hits: list[SearchHit] = []
         for chunk_id, text, meta, distance in zip(result["ids"][0], result["documents"][0], result["metadatas"][0], result["distances"][0]):
             hits.append(SearchHit(
                 chunk_id=chunk_id, document_id=meta["document_id"], text=text, title=meta["title"], source_url=meta["source_url"],
-                provider=meta["provider"], region=meta["region"], category=meta["category"], base_date=meta.get("base_date"),
+                provider=meta["provider"], region=meta["region"], category=meta["category"], base_date=meta.get("base_date") or None,
                 score=1.0 - float(distance),
             ))
         return hits
 
 
 def _metadata(c: Chunk) -> dict:
-    meta = {
+    return {
         "document_id": c.document_id, "title": c.title, "source_url": c.source_url,
         "provider": c.provider, "region": c.region, "category": c.category,
+        # upsert는 메타데이터를 합치므로 생략하면 이전 기준일이 남는다. 모르면 빈 값으로 덮어쓴다(읽을 때 None).
+        "base_date": c.base_date or "",
     }
-    if c.base_date:
-        meta["base_date"] = c.base_date
-    return meta
 
 
 class Embedder(Protocol):

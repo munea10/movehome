@@ -24,6 +24,9 @@ class Settings(BaseSettings):
     chroma_persist_dir: str | None = None
     chroma_collection: str = "movehome_documents"
 
+    # 공공데이터포털 일반 인증키(DATA-01 등 수집). 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않는다.
+    data_go_kr_service_key: SecretStr | None = None
+
     # 브라우저 출처. 쿠키를 쓰므로 정확한 출처만 허용한다(와일드카드 금지).
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
 
@@ -34,6 +37,11 @@ class Settings(BaseSettings):
     session_cookie_secure: bool = False
     session_sweep_interval_s: int = Field(60, ge=1, le=3600)
     session_max_count: int = Field(10_000, ge=10)
+
+    @field_validator("data_go_kr_service_key")
+    @classmethod
+    def _blank_key(cls, value: SecretStr | None) -> SecretStr | None:
+        return value if value and value.get_secret_value().strip() else None
 
     @field_validator("cors_origins")
     @classmethod

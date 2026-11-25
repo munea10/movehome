@@ -16,7 +16,7 @@ from .config import Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
 from .middleware import RequestMiddleware, configure_logging
-from .routes import admin, health, pending, session
+from .routes import admin, benefits, data_sources, health, pending, session
 from .sessions import SessionStore
 from .vector_store import VectorStore, connect_chroma
 
@@ -110,6 +110,8 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.include_router(health.router)
     app.include_router(session.router)
     app.include_router(admin.router)
+    app.include_router(benefits.router)
+    app.include_router(data_sources.router)
     app.include_router(pending.router)
 
     # 나중에 추가한 미들웨어가 바깥쪽이다: CORS → 요청 처리(로깅·크기·출처) → 라우터

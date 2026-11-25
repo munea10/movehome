@@ -14,10 +14,7 @@ PENDING = [
     ("POST", "/api/neighborhoods/recommend", "동네 추천 FR-007·008"),
     ("POST", "/api/neighborhoods/compare", "동네 비교 FR-009"),
     ("GET", "/api/locations/suggest", "위치 자동완성 UC-006 E2"),
-    ("POST", "/api/benefits", "혜택 목록 FR-010"),
-    ("GET", "/api/benefits/{benefit_id}", "혜택 상세 FR-011"),
     ("POST", "/api/schools/search", "학교 조회 FR-015·016"),
-    ("GET", "/api/data-sources", "데이터 출처 FR-017 (수집 기준일 연동 후)"),
     ("POST", "/api/feedback", "답변 피드백 FR-019 (실제 답변 ID 발급 후)"),
 ]
 

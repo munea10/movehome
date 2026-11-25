@@ -1,4 +1,5 @@
 import { Link } from 'react-router-dom'
+import { isMockEnabledFor } from '@/api/mock-config'
 import { ROUTES } from '@/app/routes'
 import { Logo } from './logo'
 
@@ -11,6 +12,11 @@ const PLANNED_SOURCES = [
   '카카오맵 · 지도 표시',
 ]
 
+// 실제 API 모드라는 것이 수집이 끝났다는 뜻은 아니므로 수집 여부는 데이터 출처 화면에서 확인하게 한다. Mock 실행에서는 예시 데이터다.
+const STATUS_TEXT = isMockEnabledFor('benefits')
+  ? '현재는 개발용 예시 데이터로 실행 중이며, 실제 공공데이터와 AI가 연결되지 않은 화면이에요.'
+  : '지원 혜택은 수집이 끝난 공공데이터만 안내하며, 수집 상태는 데이터 출처에서 확인할 수 있어요. AI 상담과 동네 추천, 학교 정보는 아직 연결되지 않았어요.'
+
 export function Footer() {
   return (
     <footer className="mt-auto border-t border-line bg-canvas">
@@ -21,12 +27,12 @@ export function Footer() {
             부산으로 이사하는 분들을 위해 공공데이터를 근거로 정착 정보를 안내하는 서비스예요. 회원가입 없이 이용할 수 있어요.
           </p>
           <p className="inline-block rounded-lg border border-taupe bg-sand px-3 py-2 text-xs font-medium text-sand-ink">
-            현재는 프론트엔드 프로토타입으로, 실제 공공데이터와 AI가 아직 연결되지 않았어요.
+            {STATUS_TEXT}
           </p>
         </div>
 
         <div>
-          <h2 className="text-sm font-bold text-ink">사용 예정 데이터</h2>
+          <h2 className="text-sm font-bold text-ink">활용 데이터(수집 예정 포함)</h2>
           <ul className="mt-3 space-y-1.5 text-sm text-ink-muted">
             {PLANNED_SOURCES.map((s) => (
               <li key={s}>{s}</li>

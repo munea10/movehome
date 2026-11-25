@@ -31,7 +31,7 @@ def tables(conn, schema):
 def test_migrations_apply_once_and_rerun_is_noop(pg_schema):
     schema, url = pg_schema
     with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
-        assert migrate(conn) == ["0001", "0002"]
+        assert migrate(conn) == ["0001", "0002", "0003"]
         assert migrate(conn) == []
         assert migrate(conn) == []
         assert tables(conn, schema) == EXPECTED_TABLES
