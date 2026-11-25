@@ -4,18 +4,23 @@
 // - 새로고침 뒤 처음 조건을 쓰는 화면에 들어가면 서버 세션에서 한 번 불러온다(UC-006 기본 흐름 1). 홈은 요청하지 않는다.
 //   사용자가 이미 입력을 시작했거나 저장했으면 불러온 값으로 덮어쓰지 않는다.
 // - 서버 요청(저장·삭제·세션 종료)은 순서대로 보내서, 초기화 뒤에 이전 저장이 늦게 반영되는 일이 없게 한다.
-// - "상담의 새 대화"는 대화만 지운다. 조건은 resetConditions 또는 세션 만료로 지운다.
-//   30분 미사용 만료 때는 서버 세션도 종료 요청한다. 서버가 SESSION_EXPIRED를 주면 서버 데이터는 이미 지워진 것이다.
+// - "상담의 새 대화"는 대화만 지운다. 조건은 resetConditions, 세션 만료, endSession(전체 종료)으로 지운다.
+//   이 탭의 30분 미사용 만료는 이 탭의 값만 지운다. 서버 세션은 다른 탭이 쓰고 있을 수 있으므로 서버가 마지막 활동 시간으로 만료한다.
+//   서버가 SESSION_EXPIRED를 주면 서버 데이터는 이미 지워진 것이다(공통 처리는 api/client.ts → session.ts).
 import { ApiError } from '@/api/errors'
+import { isMockEnabledFor } from '@/api/mock-config'
 import {
-  deleteSessionConditions, endServerSession, fetchSessionConditions, safeSessionError, saveSessionConditions,
+  deleteSessionConditions, endServerSession, fetchSessionConditions, safeSessionError, saveSessionConditions, startServerSession,
 } from '@/api/session'
 import type { LivingConditions } from '@/api/types'
 import {
   EMPTY_DRAFT, evaluateConditions, isEmptyDraft,
   type ConditionErrors, type ConditionsDraft,
 } from './conditions'
-import { checkSession, expireSession, registerSessionPart, scheduleSessionCheck, touchSession, type SessionExpiry } from './session'
+import {
+  announceSessionEnd, checkSession, confirmSessionStart, expireSession, markPartSince, noteServerSession, registerServerCheck,
+  registerServerEndedListener, registerSessionPart, scheduleSessionCheck, sessionMark, touchSession, type SessionExpiry,
+} from './session'
 
 type ConditionsNotice = SessionExpiry | 'reset' | 'restored' | null
 type RestoreStatus = 'idle' | 'loading' | 'done' | 'error'
@@ -70,7 +75,9 @@ function enqueue<T>(task: () => Promise<T>): Promise<T> {
   return run
 }
 
-const hasData = () => state.saved !== null || !isEmptyDraft(state.draft) || serverMayHaveData
+const hasConditions = () => state.saved !== null || !isEmptyDraft(state.draft) || serverMayHaveData
+/** 불러오는 중인 조건도 만료·종료 대상이다. 그러지 않으면 늦은 응답이 지운 조건을 되살린다. */
+const hasData = () => hasConditions() || restoreController !== null
 
 function clear(notice: ConditionsNotice) {
   restoreController?.abort()
@@ -81,14 +88,44 @@ function clear(notice: ConditionsNotice) {
 }
 
 function expire(reason: SessionExpiry) {
+  // 불러오는 중이기만 했다면 이 탭에는 지운 조건이 없다.
+  const notice = reason === 'session-expired' || hasConditions() ? reason : null
   serverMayHaveData = false
-  clear(reason)
-  // 브라우저에서 만료를 먼저 알아챈 경우 서버 세션도 지운다(멱등 요청, 실패해도 서버가 30분 뒤 스스로 지운다).
-  if (reason === 'idle') void enqueue(() => endServerSession()).catch(() => undefined)
+  clear(notice)
+  // Mock 세션은 이 탭의 메모리에만 있어 다른 탭과 공유되지 않는다. 탭 데이터이므로 함께 지운다.
+  if (isMockEnabledFor('session')) void enqueue(() => endServerSession()).catch(() => undefined)
 }
 
-const unregister = registerSessionPart({ hasData, expire })
+const part = { hasData, expire }
+const unregister = registerSessionPart(part)
 import.meta.hot?.dispose(unregister)
+
+// 저장된 조건이 있으면 살아 있는 세션이다. 진행 중인 저장이 끝난 뒤에 확인하고, 확인하지 못하면 만료로 본다.
+registerServerCheck(() => enqueue(async () => {
+  try {
+    return (await fetchSessionConditions()) !== null
+  } catch {
+    return false
+  }
+}))
+
+// 다른 탭이 세션을 끝낸 뒤에도 남은 저장값은 새 세션에 실제로 있을 때만 유지한다.
+registerServerEndedListener(() => {
+  if (state.saved === null && !state.saving) return
+  void enqueue(async () => {
+    const { saved, revision } = state
+    if (saved === null) return
+    let kept: boolean
+    try {
+      kept = sameValue(await fetchSessionConditions(), saved)
+    } catch {
+      kept = false
+    }
+    if (kept || state.revision !== revision || state.saved !== saved) return
+    serverMayHaveData = false
+    clear('session-expired')
+  })
+})
 
 // ── 서버 세션에서 불러오기 ─────────────────────────────────
 function draftFrom(c: LivingConditions): ConditionsDraft {
@@ -132,17 +169,23 @@ function parseRestored(value: unknown): LivingConditions | null {
 
 /** 조건을 쓰는 화면(생활 조건·혜택·동네 추천·상담)에 들어왔을 때 호출한다. 페이지를 불러온 뒤 한 번만 자동 요청하고, 실패하면 화면의 다시 시도로만 재요청한다. */
 export function ensureConditionsRestored() {
-  if (state.restore !== 'idle') return
   checkSession()
+  if (state.restore !== 'idle') return
   const controller = new AbortController()
   restoreController = controller
   const revision = state.revision
   setState({ ...state, restore: 'loading', restoreError: null })
-  void (async () => {
+  touchSession()
+  // 만료·종료·초기화·저장이 먼저 일어났으면, 요청이 실제로 취소되지 않았더라도 늦은 응답을 버린다.
+  const stale = () => restoreController !== controller || state.revision !== revision
+  // 저장·삭제와 같은 순서로 보낸다.
+  void enqueue(async () => {
+    if (stale()) return
     try {
       const value = await fetchSessionConditions({ signal: controller.signal })
-      if (restoreController !== controller || state.revision !== revision) return
+      if (stale() || checkSession()) return
       restoreController = null
+      if (value !== null) noteServerSession()
       if (value === null) {
         setState({ ...state, restore: 'done' })
         return
@@ -164,18 +207,12 @@ export function ensureConditionsRestored() {
       setState({ ...state, saved: conditions, savedKey: key, draft, restore: 'done', notice: 'restored' })
       scheduleSessionCheck()
     } catch (error) {
-      if (restoreController !== controller || state.revision !== revision) return
+      // SESSION_EXPIRED는 공통 만료 처리에서 이 저장소도 이미 지웠다(stale).
+      if (stale() || checkSession()) return
       restoreController = null
-      const failure = safeSessionError(error)
-      if (failure.code === 'SESSION_EXPIRED') {
-        serverMayHaveData = false
-        if (hasData()) expireSession('session-expired')
-        else setState({ ...state, restore: 'done', notice: 'session-expired' })
-        return
-      }
-      setState({ ...state, restore: 'error', restoreError: failure })
+      setState({ ...state, restore: 'error', restoreError: safeSessionError(error) })
     }
-  })()
+  })
 }
 
 export function retryRestore() {
@@ -221,24 +258,35 @@ export function saveConditions(): SaveResult {
   const controller = new AbortController()
   saveController = controller
   const revision = state.revision
-  setState({ ...state, saving: true, saveError: null, notice: null })
+  const stale = () => saveController !== controller || state.revision !== revision
+  const startedAt = Date.now()
+  // 지금 저장하는 값이 최신이므로 불러오던 요청은 취소한다.
+  const restoring = restoreController
+  restoreController = null
+  restoring?.abort()
+  setState({ ...state, saving: true, saveError: null, notice: null, restore: restoring ? 'done' : state.restore })
   touchSession()
   void enqueue(async () => {
+    // 앞 요청을 기다리는 사이 초기화·만료·종료됐으면 보내지 않는다.
+    if (stale()) return
     try {
+      // 새 세션 시작과 저장을 나눈다. 그 사이 이 탭이 만료·초기화·종료됐으면 저장을 보내지 않는다.
+      const mark = sessionMark()
+      await startServerSession({ signal: controller.signal })
+      confirmSessionStart(mark)
+      if (stale() || checkSession()) return
       await saveSessionConditions(conditions, { signal: controller.signal })
-      if (saveController !== controller || state.revision !== revision) return
+      if (stale() || checkSession()) return
       saveController = null
+      noteServerSession()
+      markPartSince(part, startedAt)
       serverMayHaveData = true
       setState({ ...state, saved: conditions, savedKey: key, saving: false, saveError: null, saveCount: state.saveCount + 1 })
     } catch (error) {
-      if (saveController !== controller || state.revision !== revision) return
+      // SESSION_EXPIRED는 공통 만료 처리에서 이 저장소도 이미 지웠다(stale).
+      if (stale() || checkSession()) return
       saveController = null
-      const failure = safeSessionError(error)
-      if (failure.code === 'SESSION_EXPIRED') {
-        expireSession('session-expired')
-        return
-      }
-      setState({ ...state, saving: false, saveError: failure })
+      setState({ ...state, saving: false, saveError: safeSessionError(error) })
     }
   })
   return { ok: true, changed: true }
@@ -264,6 +312,26 @@ export function resetConditions() {
   touchSession()
   // 불러오는 중이었거나 저장 중이었을 수 있으므로 항상 서버 삭제를 요청한다(세션이 없으면 서버는 아무것도 하지 않음).
   deleteOnServer(state.revision)
+}
+
+/**
+ * 서버 세션 전체를 명시적으로 종료한다. 이 탭과 같은 브라우저의 다른 탭을 즉시 비우고, 서버가 확인하면 다시 알린다.
+ * 서버가 확인하지 못하면 false(서버 데이터는 30분 미사용 뒤 스스로 지워진다).
+ */
+export async function endSession(): Promise<boolean> {
+  const at = Date.now()
+  announceSessionEnd('ending', at)
+  expireSession('session-expired', { ended: true })
+  // 앞선 저장이 늦어져도 종료는 바로 보낸다(종료한 세션의 저장은 서버가 거부). 종료 뒤의 새 저장은 종료가 끝난 다음에 보낸다.
+  const ending = endServerSession()
+  void enqueue(() => ending).catch(() => undefined)
+  try {
+    await ending
+  } catch {
+    return false
+  }
+  announceSessionEnd('ended', at)
+  return true
 }
 
 export function retryServerDelete() {

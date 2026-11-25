@@ -6,7 +6,7 @@ import type { ImageChatResponse, NoticeSummary, Source, WasteGuide } from '@/api
 import { getConditionsState } from './conditions-store'
 import { maskChatText } from './chat-privacy'
 import { checkImageFile, IMAGE_ERROR_TEXT } from './image-upload'
-import { checkSession, registerSessionPart, touchSession } from './session'
+import { checkSession, newActivityFrom, registerSessionPart, touchSession, type ExpiryContext, type SessionExpiry } from './session'
 
 type ImageState = {
   attachment: File | null
@@ -23,6 +23,8 @@ const initial = (revision: number): ImageState => ({ attachment: null, previewUr
 
 let state = initial(0)
 let attachToken = 0
+/** 첨부한 사진을 홈에서 보낸 시각(아직 상담에서 전송하지 않음) */
+let sentFromHomeAt: number | null = null
 const listeners = new Set<() => void>()
 
 export const getImageState = () => state
@@ -46,12 +48,24 @@ function withAttachment(base: ImageState, file: File | null): ImageState {
 
 function clear() {
   attachToken++
+  sentFromHomeAt = null
   if (state.previewUrl) URL.revokeObjectURL(state.previewUrl)
   setState(initial(state.revision + 1))
 }
 
 const hasData = () => state.attachment !== null || state.checking || state.district !== null
-const unregister = registerSessionPart({ hasData, expire: clear })
+/** 홈에서 보낸 사진이 만료된 세션 이후의 것이면 새 질문이므로 남긴다. */
+function expire(reason: SessionExpiry, { ended }: ExpiryContext) {
+  if (reason === 'session-expired' && !ended && state.attachment && sentFromHomeAt !== null && sentFromHomeAt >= newActivityFrom()) return
+  clear()
+}
+
+/** 홈에서 사진과 함께 질문을 보냄(사진은 상담 화면에서 사용자가 확인한 뒤 전송한다). */
+export function markAttachmentSentFromHome() {
+  sentFromHomeAt = state.attachment ? Date.now() : null
+}
+
+const unregister = registerSessionPart({ hasData, expire })
 import.meta.hot?.dispose(unregister)
 
 /** 사진을 검사한 뒤 첨부한다. 검사에 실패하면 기존 첨부를 유지하고 사유만 알린다. */
@@ -66,6 +80,7 @@ export async function attachImage(file: File) {
     setState({ ...state, checking: false, attachError: IMAGE_ERROR_TEXT[problem] })
     return
   }
+  sentFromHomeAt = null
   setState({ ...withAttachment(state, file), checking: false, attachError: null })
   touchSession()
 }

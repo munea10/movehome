@@ -50,7 +50,7 @@ const FALLBACK_MESSAGE: Record<ApiErrorCode, string> = {
   CLIENT_TIMEOUT: '응답이 늦어지고 있어요. 잠시 후 다시 시도해 주세요.',
   AI_UNAVAILABLE: 'AI 답변을 지금은 만들 수 없어요. 다른 기능은 계속 이용할 수 있어요.',
   NO_EVIDENCE: '관련 근거를 찾지 못해 답변을 드리기 어려워요.',
-  SESSION_EXPIRED: '일정 시간 사용하지 않아 입력한 조건과 대화가 삭제됐어요. 다시 입력해 주세요.',
+  SESSION_EXPIRED: '세션이 종료되었거나 만료되었습니다. 다시 이용해 주세요.',
   MAP_UNAVAILABLE: '지도를 불러오지 못했어요. 목록은 그대로 볼 수 있어요.',
   UNAUTHORIZED: '인증이 필요해요. 다시 로그인해 주세요.',
   FORBIDDEN: '이 작업을 할 수 있는 권한이 없어요.',

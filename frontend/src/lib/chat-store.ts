@@ -7,7 +7,9 @@ import { maskChatText } from './chat-privacy'
 import { clearFeedback } from './feedback-store'
 import { DISTRICTS } from './conditions'
 import { clearAttachment, effectiveDistrict, getImageState, takeAttachment, toImageReply, type ImageReply } from './image-store'
-import { checkSession, expireSession, registerSessionPart, touchSession } from './session'
+import {
+  checkSession, currentRequestSeq, newActivityFrom, registerSessionPart, touchSession, type ExpiryContext, type SessionExpiry,
+} from './session'
 
 export const MAX_QUESTION = 500 // FR-001
 export { IDLE_LIMIT_MS } from './session' // NFR-003: 상담과 생활 조건이 같은 정책을 쓴다.
@@ -27,10 +29,12 @@ export type Turn = {
   district?: string
   imageReply?: ImageReply
   error?: ApiError
+  /** 답변·오류로 끝났을 때의 요청 순서. 이보다 나중에 보낸 요청이 만료를 알려 주면 이전 대화다. */
+  settledSeq?: number
 }
 
-/** image: 사진 첨부와 함께 보낼 질문(홈에서 사진과 함께 보낸 경우) */
-type HomeQuestion = { id: number; text: string; image?: boolean }
+/** image: 사진 첨부와 함께 보낼 질문(홈에서 사진과 함께 보낸 경우). at: 홈에서 보낸 시각 */
+type HomeQuestion = { id: number; text: string; at: number; image?: boolean }
 export type ChatNotice = 'idle' | 'session-expired' | null
 type ChatState = {
   turns: readonly Turn[]
@@ -76,7 +80,7 @@ export function checkChatIdle(): boolean {
 }
 
 const recordActivity = touchSession
-const unregister = registerSessionPart({ hasData: hasSessionData, expire: clearChat })
+const unregister = registerSessionPart({ hasData: hasSessionData, expire: expireChat })
 import.meta.hot?.dispose(unregister)
 
 export function validateQuestion(text: string): 'empty' | 'too-long' | null {
@@ -93,7 +97,7 @@ export function setChatDraft(draft: string) {
 export function stageHomeQuestion(text: string, withImage = false): boolean {
   if (validateQuestion(text)) return false
   checkChatIdle()
-  incoming = { id: nextId++, text: maskChatText(text.trim()), ...(withImage ? { image: true } : {}) }
+  incoming = { id: nextId++, text: maskChatText(text.trim()), at: Date.now(), ...(withImage ? { image: true } : {}) }
   recordActivity()
   return true
 }
@@ -164,7 +168,7 @@ export function retryChat(turnId: number): boolean {
   if (checkChatIdle() || inflight) return false
   const turn = state.turns.at(-1)
   if (!turn || turn.id !== turnId || !isRetryableTurn(turn)) return false
-  const pending: Turn = { ...turn, status: 'pending', error: undefined }
+  const pending: Turn = { ...turn, status: 'pending', error: undefined, settledSeq: undefined }
   startTurn(pending, { ...state, turns: [...state.turns.slice(0, -1), pending] })
   return true
 }
@@ -195,7 +199,9 @@ function startTurn(turn: Turn, next: ChatState) {
 function safeError(error: unknown): ApiError {
   const code = error instanceof ApiError ? error.code : 'UNKNOWN'
   const blocked = ['INVALID_INPUT', 'SESSION_EXPIRED', 'NO_EVIDENCE', 'ABORTED', 'INVALID_RESPONSE', 'MOCK_UNAVAILABLE']
-  const retryable = error instanceof ApiError && error.retryable && !blocked.includes(code)
+  // 세션 만료로 처리되지 못한 질문은 남겨 두고, 사용자가 직접 다시 보낼 수 있게 한다(자동으로 다시 보내지 않음).
+  const unsent = code === 'SESSION_EXPIRED' || code === 'ABORTED'
+  const retryable = unsent || (error instanceof ApiError && error.retryable && !blocked.includes(code))
   return new ApiError(error instanceof ApiError ? error.status : 0, code, fallbackMessage(code), retryable)
 }
 
@@ -235,19 +241,42 @@ async function run(turn: Turn, controller: AbortController) {
     if (inflight !== controller || checkChatIdle()) return
     // 분석이 끝났으므로 사진을 버린다. 구·군을 고르면 같은 사진으로 다시 안내해야 하는 경우에만 남긴다.
     if (turn.image && !patch.imageReply?.needsDistrict) sendingFile = null
-    updateTurn(turn.id, patch)
+    updateTurn(turn.id, { ...patch, settledSeq: currentRequestSeq() })
   } catch (error) {
     if (inflight !== controller || checkChatIdle()) return
+    // SESSION_EXPIRED면 공통 만료 처리가 이전 대화를 이미 지웠고, 이 질문만 남아 있다.
     const failure = safeError(error)
-    if (failure.code === 'SESSION_EXPIRED') {
-      expireSession('session-expired')
-      return
-    }
     if (turn.image && !failure.retryable) sendingFile = null
-    updateTurn(turn.id, { status: 'error', error: failure })
+    updateTurn(turn.id, { status: 'error', error: failure, settledSeq: currentRequestSeq() })
   } finally {
     if (inflight === controller) inflight = null
   }
+}
+
+/**
+ * 세션 만료·종료로 상담을 지운다.
+ * 서버 만료를 알려 준 요청을 보낼 때 아직 끝나지 않았던 질문과, 그 세션 이후 홈에서 보낸 질문은 새 활동이므로 남긴다.
+ * 그 전에 끝난 대화와 보내지 않은 초안은 지운다.
+ */
+function expireChat(notice: SessionExpiry, { ended, sentSeq }: ExpiryContext) {
+  const keepNew = notice === 'session-expired' && !ended
+  const turns = state.turns.filter((turn) => keepNew && (turn.status === 'pending' || (turn.settledSeq ?? -1) >= sentSeq))
+  const isNew = (question: HomeQuestion) => keepNew && question.at >= newActivityFrom()
+  const homeQuestions = state.homeQuestions.filter(isNew)
+  const staged = incoming && isNew(incoming) ? incoming : undefined
+  if (turns.length === 0 && homeQuestions.length === 0 && !staged) {
+    clearChat(notice)
+    return
+  }
+  incoming = staged
+  // 마지막 질문을 남기면 진행 중인 요청과 다시 보낼 사진도 남긴다.
+  if (turns.at(-1)?.id !== state.turns.at(-1)?.id || turns.length === 0) {
+    inflight?.abort()
+    inflight = null
+    sendingFile = null
+  }
+  clearFeedback()
+  setState({ turns, draft: '', homeQuestions, notice, revision: state.revision + 1 })
 }
 
 function clearChat(notice: ChatNotice) {

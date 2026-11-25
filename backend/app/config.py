@@ -29,6 +29,7 @@ class Settings(BaseSettings):
 
     # 익명 세션(FR-005·006, NFR-003)
     session_idle_minutes: int = Field(30, ge=1, le=24 * 60)
+    # 쿠키 이름의 앞부분. 실제 이름은 세션마다 다르다(routes/session.py).
     session_cookie_name: str = "mh_sid"
     session_cookie_secure: bool = False
     session_sweep_interval_s: int = Field(60, ge=1, le=3600)

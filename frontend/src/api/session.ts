@@ -1,4 +1,4 @@
-import { apiDelete, apiGet, apiPut, type RequestOptions } from './client'
+import { apiDelete, apiGet, apiPostEmpty, apiPut, type RequestOptions } from './client'
 import { ApiError, fallbackMessage } from './errors'
 import { isMockEnabledFor } from './mock-config'
 import { isRecord } from './validators'
@@ -22,6 +22,10 @@ export async function fetchSessionConditions(opts?: RequestOptions): Promise<unk
   return body.conditions
 }
 
+/** 살아 있는 서버 세션이 없으면 새로 시작한다(멱등). 저장하기 전에 부른다. */
+export const startServerSession = (opts?: RequestOptions) => apiPostEmpty(BASE, opts)
+
+/** 살아 있는 세션에만 저장된다. 그 사이 세션이 끝났으면 SESSION_EXPIRED 오류이며 저장되지 않는다. */
 export const saveSessionConditions = (conditions: LivingConditions, opts?: RequestOptions) =>
   apiPut(`${BASE}/conditions`, conditions, { ...opts, responseType: 'no-content' })
 

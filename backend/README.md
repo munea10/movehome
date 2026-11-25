@@ -80,7 +80,7 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 ## API 현황
 | 경로 | 상태 |
 |---|---|
-| `GET/PUT/DELETE /api/session/conditions`, `DELETE /api/session` | 구현(서버 세션) |
+| `POST/DELETE /api/session`, `GET/PUT/DELETE /api/session/conditions` | 구현(서버 세션) |
 | `GET /api/health`, `GET /api/health/live` | 구현 |
 | `/api/admin/*` | 관리자 인증 구현 전이라 항상 403 `FORBIDDEN`(Mock 인증·클라이언트 표시를 신뢰하지 않음) |
 | `/api/chat`, `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/benefits`, `/api/benefits/{id}`, `/api/schools/search`, `/api/data-sources`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
@@ -88,7 +88,9 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 오류 응답은 항상 `{code, message, retryable}`이며 메시지는 코드별 고정 문구다(요청 값을 되돌려주지 않음). 검증 실패는 400 `INVALID_INPUT`.
 
 ## 세션 정책
-- 일반 사용자는 회원가입 없이 무작위 토큰 쿠키(`mh_sid`, HttpOnly, SameSite=Lax, Path=/api, 만료일 없는 세션 쿠키)로 구분한다. 서버는 토큰의 SHA-256 값만 보관한다.
+- 일반 사용자는 회원가입 없이 무작위 토큰 쿠키(HttpOnly, SameSite=Lax, Path=/api, 만료일 없는 세션 쿠키)로 구분한다. 서버는 토큰의 SHA-256 값만 보관한다.
+- 쿠키 이름은 세션마다 다르다(`mh_sid_<공개 식별자>`, 식별자는 토큰에서 정해지며 토큰을 알아낼 수 없다). 응답은 자기 요청에 실린 끝난 세션의 쿠키만 이름으로 지우므로, 늦게 도착한 응답이 새 세션의 쿠키를 지우지 않는다. (팀 최종 합의 전)
+- 새 세션은 `POST /api/session`(204, 개인정보 없음, 멱등)으로만 만든다. `PUT /api/session/conditions`는 살아 있는 세션에만 저장하고, 없으면 401 `SESSION_EXPIRED`다. 종료 전에 보낸 저장이 늦게 도착해도, 종료 표시가 정리되거나 서버가 재시작돼도 지운 조건을 되살리지 않는다. (팀 최종 합의 전)
 - 생활 조건과 최근 대화 5턴(구조만, AI 연동 단계에서 사용)은 **이 프로세스 메모리에만** 있다. DB·파일·로그에 쓰지 않는다. 사진 원본·인식 원문은 대화 맥락에 넣을 수 없다(텍스트만, 번호 형식 마스킹).
 - 마지막 활동(세션 쿠키가 붙은 API 요청) 뒤 30분이 지나면 만료되어 데이터가 메모리에서 삭제된다. 요청 시 즉시 확인하고 60초마다 정리 작업이 돈다. 만료된 토큰은 데이터 없이 24시간 동안 "만료됨"만 기억해 `401 SESSION_EXPIRED`로 알린다.
 - 브라우저 새로고침: 쿠키가 남아 있으므로 30분 안에는 저장한 조건을 다시 불러온다. 브라우저를 닫으면 쿠키가 사라진다.

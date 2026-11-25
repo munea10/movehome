@@ -1,0 +1,926 @@
+// 실제 Chrome(headless)·실제 FastAPI 백엔드로 확인하는 세션·다중 탭 회귀 테스트(FR-001·005·006, NFR-003·006).
+// 실행: npm run test:e2e   (특정 묶음만: npm run test:e2e -- real|mixed|mock|expiry)
+// - 새 의존성 없이 Chrome DevTools Protocol을 Node 내장 WebSocket으로 쓴다. Chrome 위치는 CHROME_PATH로 바꿀 수 있다.
+// - Chrome과 FastAPI 사이에 네트워크 프록시를 두고 요청(서버 도착)과 응답(Set-Cookie 도착)의 순서를 결정적으로 제어한다.
+// - 개발 서버(5173)·백엔드(8000)·DB와 겹치지 않게 별도 포트에 임시로 띄우고 끝나면 이 스크립트가 띄운 프로세스만 종료한다.
+//   백엔드는 DB·ChromaDB 연결 없이 실행하고 backend/.env를 읽지 않는다. 모든 값은 합성 데이터다.
+// - 실행 대상 소스를 바꾸려면 MOVEHOME_ROOT(저장소 사본 위치)를 지정한다(예: 수정 전 코드에서 재현).
+// - 종료 코드: 모든 확인과 정리가 성공하면 0, 하나라도 실패하면 1.
+import assert from 'node:assert/strict'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdtempSync } from 'node:fs'
+import { rm } from 'node:fs/promises'
+import http from 'node:http'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+
+const HERE = resolve(fileURLToPath(new URL('../../..', import.meta.url)))
+const ROOT = resolve(process.env.MOVEHOME_ROOT ?? HERE)
+const PYTHON = ['Scripts/python.exe', 'bin/python'].map((p) => join(HERE, 'backend/.venv', p)).find(existsSync)
+const CHROME = process.env.CHROME_PATH ?? [
+  'C:/Program Files/Google/Chrome/Application/chrome.exe',
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome',
+  '/usr/bin/google-chrome',
+].find(existsSync)
+const only = process.argv[2]
+const SESSION = '/api/session'
+const CONDITIONS = '/api/session/conditions'
+const DRAFT = { workLocation: '합성서면역', householdType: 'single', housingType: 'jeonse', jeonse: '10000', facilities: ['park'], district: '부산진구' }
+const BODY = { workLocation: '합성늦은역', householdType: 'single', housingType: 'jeonse', budget: { depositMax: 10000, monthlyRentMax: null }, facilities: ['park'] }
+const COMMAND_MS = 20_000
+const CHECK_MS = 60_000
+const temp = mkdtempSync(join(tmpdir(), 'movehome-e2e-'))
+const children = []
+const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+
+/** 약속이 시간 안에 끝나지 않으면 실패시킨다(끝없이 기다리지 않게 한다). */
+async function within(promise, ms, what) {
+  let timer
+  try {
+    return await Promise.race([promise, new Promise((_, fail) => { timer = setTimeout(() => fail(new Error(`시간 초과: ${what}`)), ms) })])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+
+async function until(check, what, ms = 20_000) {
+  const end = Date.now() + ms
+  let last
+  while (Date.now() < end) {
+    try {
+      last = await check()
+      if (last) return last
+    } catch (error) {
+      last = error
+    }
+    await sleep(50)
+  }
+  throw new Error(`시간 초과: ${what}${last instanceof Error ? ` (${last.message})` : ''}`)
+}
+
+// ── 프로세스 ───────────────────────────────────────────────
+function launch(command, args, options) {
+  const child = spawn(command, args, { stdio: ['ignore', 'pipe', 'pipe'], ...options })
+  child.text = ''
+  for (const stream of [child.stdout, child.stderr]) stream.on('data', (chunk) => { child.text += chunk })
+  child.ended = new Promise((done) => child.once('close', done))
+  children.push(child)
+  return child
+}
+
+/** 자식이 띄운 프로세스(가상환경 python, Chrome 렌더러)까지 끝내고 종료를 확인한다. */
+async function stop(child) {
+  if (child.exitCode === null && child.signalCode === null) {
+    if (process.platform === 'win32') spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' })
+    else child.kill('SIGKILL')
+  }
+  await within(child.ended, 10_000, `프로세스 종료(${child.spawnfile.split(/[\\/]/).at(-1)})`)
+}
+
+/** 응답이 오면 본문을 읽고 연결을 닫는다(끝날 때 남는 연결이 없게 한다). */
+function ping(url) {
+  return new Promise((done, fail) => {
+    const request = http.get(url, { agent: false, timeout: 2000 }, (response) => {
+      response.resume()
+      response.on('end', () => done(response.statusCode))
+    })
+    request.on('timeout', () => request.destroy(new Error('응답 없음')))
+    request.on('error', fail)
+  })
+}
+const up = (url) => until(async () => (await ping(url)) < 500, url, 40_000)
+
+function startBackend(port, origins, idleMinutes = 30) {
+  const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'DEBUG', CORS_ORIGINS: origins, SESSION_IDLE_MINUTES: String(idleMinutes), PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' }
+  for (const name of ['DATABASE_URL', 'CHROMA_HOST', 'CHROMA_PERSIST_DIR']) delete env[name]
+  // 작업 폴더에 .env가 없으므로 비밀 값을 읽지 않는다.
+  return launch(PYTHON, ['-m', 'uvicorn', 'app.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(port), '--workers', '1', '--app-dir', join(ROOT, 'backend')], { cwd: temp, env })
+}
+
+const caches = []
+/** 서버마다 의존성 캐시를 나눈다. 같은 캐시를 함께 쓰면 동시에 준비하면서 화면이 다시 열려 검증에 섞인다. */
+function startVite(port, env) {
+  const cacheDir = join(HERE, 'frontend/node_modules', `.vite-e2e-${port}`)
+  caches.push(cacheDir)
+  const code = `
+    const { createServer } = await import(${JSON.stringify(pathToFileURL(join(HERE, 'frontend/node_modules/vite/dist/node/index.js')).href)})
+    const server = await createServer({ root: process.cwd(), cacheDir: ${JSON.stringify(cacheDir)}, logLevel: 'error',
+      server: { port: ${port}, strictPort: true, host: 'localhost' }, optimizeDeps: { include: ['msw', 'msw/browser'] } })
+    await server.listen()`
+  return launch(process.execPath, ['--input-type=module', '-e', code], { cwd: join(ROOT, 'frontend'), env: { ...process.env, VITE_MOCK_DISABLE: '', ...env } })
+}
+
+// ── Chrome과 FastAPI 사이의 네트워크 프록시 ─────────────────
+class Proxy {
+  static async start(port, target) {
+    const proxy = new Proxy()
+    proxy.target = target
+    proxy.holds = []
+    proxy.log = []
+    proxy.server = http.createServer((req, res) => proxy.handle(req, res).catch(() => res.destroy()))
+    await new Promise((done, fail) => {
+      proxy.server.once('error', fail)
+      proxy.server.listen(port, '127.0.0.1', done)
+    })
+    return proxy
+  }
+
+  /**
+   * 다음 method+path 요청 하나를 붙잡는다.
+   * stage 'request': 브라우저가 보냈지만 서버에는 아직 도착하지 않음 / 'response': 서버가 처리했지만 브라우저에는 아직 도착하지 않음
+   * arrived: 붙잡힘, release(): 이어서 보냄, done: {status, setCookie} 브라우저까지 전달됨(또는 브라우저가 이미 취소함)
+   */
+  hold(method, path, stage) {
+    const hold = { method, path, stage }
+    hold.arrived = within(new Promise((done) => { hold.arrive = done }), COMMAND_MS, `${method} ${path} 붙잡기`)
+    hold.arrived.catch(() => {})
+    hold.gate = new Promise((done) => { hold.release = done })
+    hold.done = new Promise((done) => { hold.finish = done })
+    this.holds.push(hold)
+    return hold
+  }
+
+  async handle(req, res) {
+    const path = new URL(req.url, 'http://proxy').pathname
+    const chunks = []
+    for await (const chunk of req) chunks.push(chunk)
+    this.log.push(`${req.method} ${path}`)
+    const hold = this.holds.find((h) => h.method === req.method && h.path === path)
+    if (hold) this.holds.splice(this.holds.indexOf(hold), 1)
+    if (hold?.stage === 'request') {
+      hold.arrive()
+      await hold.gate
+    }
+    // 브라우저가 그 사이 취소했더라도 이미 네트워크에 나간 요청은 서버에 도착한다.
+    const answer = await this.forward(req, Buffer.concat(chunks))
+    if (hold?.stage === 'response') {
+      hold.arrive(answer.status)
+      await hold.gate
+    }
+    if (!res.destroyed) {
+      res.writeHead(answer.status, answer.headers)
+      res.end(answer.body)
+    }
+    hold?.finish({ status: answer.status, setCookie: answer.headers['set-cookie'] ?? [], canceled: res.destroyed })
+  }
+
+  forward(req, body) {
+    return new Promise((done, fail) => {
+      const out = http.request({ host: '127.0.0.1', port: this.target, method: req.method, path: req.url, agent: false, headers: { ...req.headers, connection: 'close' } }, (response) => {
+        const chunks = []
+        response.on('data', (chunk) => chunks.push(chunk))
+        response.on('end', () => {
+          const headers = { ...response.headers }
+          delete headers.connection
+          delete headers['transfer-encoding']
+          done({ status: response.statusCode, headers, body: Buffer.concat(chunks) })
+        })
+      })
+      out.on('error', fail)
+      out.end(body)
+    })
+  }
+
+  async stop() {
+    this.holds.length = 0
+    this.server.closeAllConnections()
+    await new Promise((done) => this.server.close(done))
+  }
+}
+
+// ── Chrome DevTools Protocol ───────────────────────────────
+class Cdp {
+  static async connect(url) {
+    const cdp = new Cdp()
+    cdp.ws = new WebSocket(url)
+    cdp.id = 0
+    cdp.waiting = new Map()
+    cdp.listeners = new Set()
+    cdp.closed = new Promise((done) => cdp.ws.addEventListener('close', done, { once: true }))
+    cdp.ws.addEventListener('message', ({ data }) => {
+      const message = JSON.parse(data)
+      if (message.id) {
+        const entry = cdp.waiting.get(message.id)
+        cdp.waiting.delete(message.id)
+        if (message.error) entry?.fail(new Error(message.error.message))
+        else entry?.done(message.result)
+      } else cdp.listeners.forEach((listener) => listener(message))
+    })
+    cdp.closed.then(() => {
+      for (const { fail } of cdp.waiting.values()) fail(new Error('Chrome 연결이 끊어짐'))
+      cdp.waiting.clear()
+    })
+    await within(new Promise((done, fail) => {
+      cdp.ws.addEventListener('open', done, { once: true })
+      cdp.ws.addEventListener('error', fail, { once: true })
+    }), COMMAND_MS, 'Chrome 연결')
+    return cdp
+  }
+  send(method, params = {}, sessionId) {
+    const id = ++this.id
+    const reply = new Promise((done, fail) => this.waiting.set(id, { done, fail }))
+    this.ws.send(JSON.stringify({ id, method, params, sessionId }))
+    return within(reply, COMMAND_MS, method)
+  }
+  /** Chrome을 정상 종료하고 연결이 닫힐 때까지 기다린다. */
+  async close() {
+    if (this.ws.readyState === WebSocket.OPEN) {
+      const id = ++this.id
+      this.ws.send(JSON.stringify({ id, method: 'Browser.close' }))
+    }
+    await within(this.closed, 10_000, 'Chrome 종료')
+  }
+}
+
+let browser
+
+class Tab {
+  static async open(context, url) {
+    const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context })
+    const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true })
+    const tab = new Tab()
+    Object.assign(tab, { targetId, sessionId, requests: [], errors: [], console: [] })
+    tab.listener = ({ method, params, sessionId: from }) => {
+      if (from !== sessionId) return
+      if (method === 'Network.requestWillBeSent') tab.requests.push(`${params.request.method} ${new URL(params.request.url).pathname}`)
+      if (method === 'Runtime.exceptionThrown') tab.errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text)
+      if (method === 'Runtime.consoleAPICalled') tab.console.push(JSON.stringify(params.args.map((a) => a.value ?? a.description)))
+    }
+    browser.listeners.add(tab.listener)
+    for (const domain of ['Page', 'Runtime', 'Network']) await tab.send(`${domain}.enable`)
+    if (url) await tab.go(url)
+    return tab
+  }
+  send(method, params) { return browser.send(method, params, this.sessionId) }
+  async eval(expression) {
+    const { result, exceptionDetails } = await this.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: true })
+    if (exceptionDetails) throw new Error(exceptionDetails.exception?.description ?? exceptionDetails.text)
+    return result.value
+  }
+  async go(url) {
+    await this.send('Page.navigate', { url })
+    await until(() => this.eval(`location.href === ${JSON.stringify(url)} && document.readyState === 'complete' && document.querySelector('h1') !== null`), url)
+  }
+  /** 화면 컴포넌트와 같은 모듈 인스턴스를 부른다. */
+  lib(name, body, dir = 'lib') { return this.eval(`import('/src/${dir}/${name}.ts').then((m) => (${body})(m))`) }
+  state() {
+    return this.lib('conditions-store', `(m) => { const s = m.getConditionsState(); return { saved: s.saved?.workLocation ?? null, draft: s.draft.workLocation, notice: s.notice, restore: s.restore, saving: s.saving, error: s.saveError?.code ?? null } }`)
+  }
+  turns() { return this.lib('chat-store', '(m) => m.getChatState().turns.map((t) => ({ query: t.query, status: t.status, retryable: m.isRetryableTurn(t) }))') }
+  startSave(draft = DRAFT) { return this.lib('conditions-store', `(m) => { m.updateDraft(${JSON.stringify(draft)}); return m.saveConditions().ok }`) }
+  async save(draft = DRAFT) {
+    await this.startSave(draft)
+    await until(async () => (await this.state()).saved === draft.workLocation, '저장')
+  }
+  /** 종료를 시작만 하고 기다리지 않는다. 결과는 window.__ended에 남긴다. */
+  startEnd() { return this.lib('conditions-store', '(m) => { window.__ended = null; m.endSession().then((ok) => { window.__ended = ok }) }') }
+  ended() { return until(async () => (await this.eval('window.__ended')) === true, '세션 종료 확인') }
+  text() { return this.eval('document.body.innerText + [...document.querySelectorAll("input, textarea")].map((e) => e.value).join("|")') }
+  value(selector) { return this.eval(`document.querySelector(${JSON.stringify(selector)})?.value ?? null`) }
+  /** 실제 키보드 입력 */
+  async type(selector, text) {
+    await until(() => this.eval(`document.querySelector(${JSON.stringify(selector)}) !== null`), selector)
+    await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`)
+    await this.send('Input.insertText', { text })
+    await until(async () => (await this.value(selector)) === text, `입력 ${selector}`)
+  }
+  async press(key) {
+    for (const type of ['keyDown', 'keyUp']) await this.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : undefined })
+  }
+  async link(href) {
+    await this.eval(`document.querySelector('a[href="${href}"]').click()`)
+    await until(() => this.eval(`location.pathname === '${href}'`), href)
+  }
+  /** 이 탭의 시계만 앞당기고, 타이머가 늦은 탭으로 돌아온 것처럼 만료를 확인시킨다. */
+  shift(minutes) {
+    return this.eval(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${minutes} * 60000; document.dispatchEvent(new Event('visibilitychange')) })()`)
+  }
+  api(method, base, path, body) {
+    return this.eval(`fetch(${JSON.stringify(base + path)}, { method: ${JSON.stringify(method)}, credentials: 'include', cache: 'no-store'${body ? `, headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))}` : ''} }).then(async (r) => ({ status: r.status, body: await r.text() }))`)
+  }
+  /** 앱을 거치지 않은 요청을 시작만 한다. 결과는 rawResult()로 읽는다. */
+  startRaw(method, base, path, body) {
+    return this.eval(`void fetch(${JSON.stringify(base + path)}, { method: ${JSON.stringify(method)}, credentials: 'include', cache: 'no-store'${body ? `, headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))}` : ''} }).then(async (r) => { window.__raw = { status: r.status, body: await r.text() } })`)
+  }
+  rawResult() { return until(() => this.eval('window.__raw ?? null'), '직접 보낸 요청의 결과') }
+  async serverWork(base) {
+    const { status, body } = await this.api('GET', base, CONDITIONS)
+    return status === 200 ? (JSON.parse(body).conditions?.workLocation ?? null) : status
+  }
+  storage() { return this.eval('JSON.stringify([{ ...localStorage }, { ...sessionStorage }, location.href, document.cookie])') }
+  /** 브라우저 쿠키 저장소에 실제로 남은 세션 쿠키 */
+  async cookies() { return (await this.send('Network.getAllCookies')).cookies.filter((c) => c.name.startsWith('mh_sid')) }
+}
+
+const newContext = async () => (await browser.send('Target.createBrowserContext')).browserContextId
+const closeContext = (context) => browser.send('Target.disposeBrowserContext', { browserContextId: context }).catch(() => {})
+
+// ── 테스트 실행 ────────────────────────────────────────────
+const results = []
+async function record(group, name, run) {
+  try {
+    await within(run(), CHECK_MS, '확인 전체')
+    results.push(true)
+    console.log(`✔ [${group}] ${name}`)
+  } catch (error) {
+    results.push(false)
+    console.log(`✖ [${group}] ${name}\n    ${String(error.message).split('\n').slice(0, 8).join('\n    ')}`)
+  } finally {
+    for (const proxy of proxies) {
+      proxy.holds.splice(0).forEach((hold) => hold.release())
+    }
+  }
+}
+
+async function check(group, name, run, context) {
+  if (only && only !== group) return
+  const own = context ?? await newContext()
+  const tabs = []
+  const open = async (url) => { const tab = await Tab.open(own, url); tabs.push(tab); return tab }
+  await record(group, name, async () => {
+    await run(open)
+    for (const tab of tabs) {
+      assert.deepEqual(tab.errors, [], '화면 예외 없음')
+      assert.ok(!tab.console.join().includes('합성'), '콘솔에 입력 값 없음')
+    }
+  })
+  tabs.forEach((tab) => browser.listeners.delete(tab.listener))
+  await closeContext(own)
+}
+
+const API = 'http://localhost:8010'
+const API_SHORT = 'http://localhost:8011'
+const REAL = 'http://localhost:5190'
+const MIXED = 'http://localhost:5191'
+const MOCK = 'http://localhost:5192'
+const SHORT = 'http://localhost:5193'
+const MIXED_SHORT = 'http://localhost:5194'
+let proxies = []
+let proxy
+let proxyShort
+let backend
+
+const assertCleared = async (tab, what) => {
+  const state = await tab.state()
+  assert.deepEqual([state.saved, state.draft], [null, ''], what)
+  assert.ok(!(await tab.text()).includes('합성'), `${what}: 화면에 남은 입력 값 없음`)
+}
+
+async function sharedSessionChecks(group, origin) {
+  await check(group, '비활성 탭의 만료가 활성 탭의 서버 세션·화면을 유지한다', async (open) => {
+    const a = await open(`${origin}/conditions`)
+    await a.save()
+    const b = await open(`${origin}/conditions`)
+    await until(async () => (await b.state()).notice === 'restored', '두 번째 탭 복원')
+    assert.equal(await b.value('#cond-workLocation'), DRAFT.workLocation)
+    b.requests.length = 0
+    await b.shift(31)
+    await until(async () => (await b.state()).saved === null, '탭 만료')
+    assert.equal(await a.serverWork(API), DRAFT.workLocation)
+    assert.ok(!b.requests.includes('DELETE /api/session'), '서버 세션 종료를 요청하지 않음')
+    assert.equal(await a.value('#cond-workLocation'), DRAFT.workLocation)
+    await assertCleared(b, '만료된 탭')
+    assert.ok((await b.text()).includes('30분 동안 사용하지 않아'))
+    // 활성 탭은 계속 같은 세션에 저장하고, 새로고침해도 복원한다.
+    await a.save({ ...DRAFT, workLocation: '합성동래역' })
+    await a.go(`${origin}/benefits`)
+    await until(async () => (await a.state()).saved === '합성동래역', '새로고침 복원')
+  })
+  await check(group, '명시적 세션 종료가 다른 탭(조건·상담 초안·홈 초안)에 반영된다', async (open) => {
+    const a = await open(`${origin}/conditions`)
+    await a.save()
+    const b = await open(`${origin}/chat`)
+    await until(async () => (await b.state()).saved !== null, '복원')
+    await b.type('textarea', '합성 상담 초안')
+    const c = await open(`${origin}/`)
+    await c.type('textarea', '합성 홈 초안')
+    const other = await newContext()
+    const stranger = await Tab.open(other, `${origin}/conditions`)
+    await stranger.save({ ...DRAFT, workLocation: '합성다른역' })
+    await a.startEnd()
+    await a.ended()
+    await until(async () => (await c.value('textarea')) === '' && (await b.value('textarea')) === '', '다른 탭 초안 삭제')
+    for (const [tab, what] of [[a, '종료한 탭'], [b, '상담 탭'], [c, '홈 탭']]) await assertCleared(tab, what)
+    assert.equal(await a.serverWork(API), null)
+    assert.deepEqual(await a.cookies(), [])
+    // 다른 브라우저(쿠키가 다른 세션)에는 영향이 없다.
+    assert.equal(await stranger.serverWork(API), '합성다른역')
+    await closeContext(other)
+    // 종료 뒤의 새 활동은 새 세션을 만든다.
+    await b.save({ ...DRAFT, workLocation: '합성새역' })
+    assert.equal(await b.serverWork(API), '합성새역')
+  })
+}
+
+async function realChecks() {
+  await sharedSessionChecks('real', REAL)
+
+  // ── B1: 종료 전에 보낸 요청이 종료 뒤 서버에 도착 ──
+  await check('real', 'B1 종료 전에 보낸 PUT이 종료 뒤 서버에 도착해도 조건을 되살리지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/conditions`)
+    await until(async () => (await b.state()).saved !== null, '복원')
+    const put = proxy.hold('PUT', CONDITIONS, 'request')
+    await b.startSave({ ...DRAFT, workLocation: '합성늦은역' })
+    await put.arrived
+    await a.startEnd()
+    await a.ended()
+    assert.equal(await a.serverWork(API), null)
+    put.release()
+    const result = await put.done
+    assert.equal(result.status, 401)
+    assert.ok(!result.setCookie.some((c) => !/Max-Age=0/i.test(c)), '새 쿠키를 주지 않음')
+    await until(async () => !(await b.state()).saving, '저장 정리')
+    await assertCleared(b, '저장하던 탭')
+    assert.equal(await a.serverWork(API), null)
+    assert.equal(await b.serverWork(API), null)
+    assert.deepEqual(await a.cookies(), [])
+  })
+  await check('real', 'B1 종료 뒤 새 세션을 시작했어도 이전 PUT은 새 세션에 쓰지 못한다(앱을 거치지 않은 요청 포함)', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/`)
+    const put = proxy.hold('PUT', CONDITIONS, 'request')
+    await b.startRaw('PUT', API, CONDITIONS, BODY)
+    await put.arrived
+    await a.startEnd()
+    await a.ended()
+    const c = await open(`${REAL}/conditions`)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
+    put.release()
+    assert.equal((await b.rawResult()).status, 401)
+    assert.equal(await c.serverWork(API), '합성새역')
+    assert.equal((await c.cookies()).length, 1)
+  })
+  await check('real', 'B1 종료 전에 보낸 세션 시작이 늦게 도착해도 새 세션의 조건을 가리지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/conditions`)
+    await until(async () => (await b.state()).saved !== null, '복원')
+    const post = proxy.hold('POST', SESSION, 'request')
+    await b.startSave({ ...DRAFT, workLocation: '합성늦은역' })
+    await post.arrived
+    await a.startEnd()
+    await a.ended()
+    const c = await open(`${REAL}/conditions`)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
+    const puts = proxy.log.filter((l) => l === `PUT ${CONDITIONS}`).length
+    post.release()
+    assert.equal((await post.done).status, 204)
+    await until(async () => !(await b.state()).saving, '저장 정리')
+    assert.equal(await c.serverWork(API), '합성새역')
+    assert.equal(proxy.log.filter((l) => l === `PUT ${CONDITIONS}`).length, puts, '이전 조건을 다시 보내지 않음')
+    await assertCleared(b, '이전 탭')
+    await c.save({ ...DRAFT, workLocation: '합성다음역' })
+    assert.equal(await c.serverWork(API), '합성다음역')
+  })
+
+  // ── B2: 이전 응답의 Set-Cookie가 새 세션 뒤에 도착 ──
+  await check('real', 'B2 늦은 DELETE 204 응답이 새 세션의 쿠키·조건·화면을 지우지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const [old] = await a.cookies()
+    const c = await open(`${REAL}/`)
+    const end = proxy.hold('DELETE', SESSION, 'response')
+    await a.startEnd()
+    assert.equal(await end.arrived, 204)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
+    assert.equal(await c.serverWork(API), '합성새역')
+    const fresh = (await c.cookies()).find((k) => k.value !== old.value)
+    end.release()
+    const { setCookie, canceled } = await end.done
+    assert.equal(canceled, false, '응답이 실제로 브라우저에 도착함')
+    assert.ok(setCookie.some((k) => k.startsWith(`${old.name}=`) && /Max-Age=0/i.test(k)), '이전 쿠키 삭제가 실제로 실려 있음')
+    await a.ended() // 종료 확인 알림까지 다른 탭에 전달된다.
+    await until(async () => (await c.cookies()).every((k) => k.name !== old.name), '이전 쿠키 삭제 적용')
+    assert.deepEqual((await c.cookies()).map((k) => [k.name, k.value]), [[fresh.name, fresh.value]])
+    assert.equal(await c.serverWork(API), '합성새역')
+    await sleep(500) // 늦은 알림이 화면을 지우는지 볼 시간
+    assert.equal((await c.state()).saved, '합성새역')
+    await c.go(`${REAL}/conditions`)
+    await until(async () => (await c.state()).saved === '합성새역', '새로고침 복원')
+  })
+  await check('real', 'B2 늦은 세션 시작 응답(Set-Cookie)이 새 세션을 덮어쓰지 않는다', async (open) => {
+    const b = await open(`${REAL}/conditions`)
+    const post = proxy.hold('POST', SESSION, 'response')
+    await b.startSave({ ...DRAFT, workLocation: '합성늦은역' })
+    await post.arrived
+    const a = await open(`${REAL}/`)
+    await a.startEnd() // 다른 탭의 종료: 시작 응답을 기다리던 저장은 버려진다.
+    await a.ended()
+    const c = await open(`${REAL}/conditions`)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
+    post.release()
+    const { setCookie, canceled } = await post.done
+    assert.ok(!canceled && setCookie.length > 0, '늦은 Set-Cookie가 실제로 도착함')
+    await until(async () => !(await b.state()).saving, '저장 정리')
+    assert.equal(await c.serverWork(API), '합성새역')
+    await assertCleared(b, '이전 탭')
+    await c.go(`${REAL}/conditions`)
+    await until(async () => (await c.state()).saved === '합성새역', '새로고침 복원')
+  })
+  await check('real', 'B2 늦은 저장·조회 응답이 새 세션의 쿠키를 바꾸지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/`)
+    const get = proxy.hold('GET', CONDITIONS, 'request')
+    await b.startRaw('GET', API, CONDITIONS)
+    await get.arrived
+    await a.startEnd()
+    await a.ended()
+    await a.save({ ...DRAFT, workLocation: '합성새역' })
+    const before = (await a.cookies()).map((k) => [k.name, k.value])
+    get.release()
+    assert.deepEqual(JSON.parse((await b.rawResult()).body), { conditions: null }, '종료된 세션의 조회는 비어 있음')
+    assert.deepEqual((await a.cookies()).map((k) => [k.name, k.value]), before)
+    assert.equal(await a.serverWork(API), '합성새역')
+  })
+
+  // ── 기존 오류 회귀 ──
+  await check('real', '탭 만료 뒤 도착한 복원 200 응답이 조건을 되살리지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open()
+    const get = proxy.hold('GET', CONDITIONS, 'response')
+    await b.go(`${REAL}/chat`)
+    assert.equal(await get.arrived, 200)
+    await b.type('textarea', '합성 상담 초안')
+    await b.shift(31)
+    get.release()
+    await get.done
+    await until(async () => (await b.value('textarea')) === '', '초안 삭제')
+    await assertCleared(b, '만료된 탭')
+    await b.lib('session', '(m) => m.checkSession()')
+    assert.equal((await b.state()).saved, null)
+    assert.equal(await a.serverWork(API), DRAFT.workLocation)
+  })
+  await check('real', '초기화 뒤 도착한 복원 응답을 버린다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open()
+    const get = proxy.hold('GET', CONDITIONS, 'response')
+    await b.go(`${REAL}/conditions`)
+    await get.arrived
+    await b.lib('conditions-store', '(m) => m.resetConditions()')
+    get.release()
+    await get.done
+    await until(async () => (await b.serverWork(API)) === null, '서버 조건 삭제')
+    await assertCleared(b, '초기화한 탭')
+  })
+  await check('real', '홈 입력 초안도 30분 미사용 때 지운다', async (open) => {
+    const a = await open(`${REAL}/`)
+    await a.type('textarea', '합성 홈 초안')
+    await a.shift(29)
+    assert.equal(await a.value('textarea'), '합성 홈 초안')
+    await a.shift(31)
+    await until(async () => (await a.value('textarea')) === '', '홈 초안 삭제')
+    // 개발 서버의 /src/api/… 소스 요청은 제외한다.
+    assert.deepEqual(a.requests.filter((r) => r.split(' ')[1].startsWith('/api/')), [], '홈은 API를 호출하지 않음')
+    await a.type('textarea', '합성 다시 입력')
+  })
+  await check('real', '저장·새로고침 복원·새 대화·초기화의 삭제 범위, 쿠키·저장소', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const found = await a.cookies()
+    assert.equal(found.length, 1)
+    const [cookie] = found
+    assert.match(cookie.name, /^mh_sid_[0-9a-f]{16}$/)
+    assert.deepEqual([cookie.httpOnly, cookie.sameSite, cookie.path, cookie.session], [true, 'Lax', '/api', true])
+    const stored = await a.storage()
+    assert.ok(!stored.includes('합성') && !stored.includes(cookie.value) && !stored.includes(cookie.name), '저장소·URL에 개인정보·토큰 없음')
+    await a.go(`${REAL}/conditions`)
+    await until(async () => (await a.value('#cond-workLocation')) === DRAFT.workLocation, '복원')
+    await a.link('/chat')
+    await a.type('textarea', '합성 상담 초안')
+    await a.lib('chat-store', '(m) => m.resetChat()')
+    await until(async () => (await a.value('textarea')) === '', '새 대화')
+    assert.equal(await a.serverWork(API), DRAFT.workLocation)
+    await a.type('textarea', '합성 상담 초안')
+    await a.lib('conditions-store', '(m) => m.resetConditions()')
+    await until(async () => (await a.serverWork(API)) === null, '서버 조건 삭제')
+    assert.equal(await a.value('textarea'), '합성 상담 초안')
+    assert.deepEqual((await a.cookies()).map((c) => c.value), [cookie.value], '조건 초기화는 세션을 유지')
+  })
+  await check('real', '저장 도중 다른 탭이 세션을 종료해도 거짓 저장됨이 없다(반복 경합)', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    const b = await open(`${REAL}/conditions`)
+    for (let i = 0; i < 10; i++) {
+      await a.save({ ...DRAFT, workLocation: `합성역${i}` })
+      await Promise.all([b.startSave({ ...DRAFT, workLocation: `합성나역${i}` }), a.startEnd()])
+      await a.ended()
+      await until(async () => !(await b.state()).saving, '저장 종료')
+      await until(async () => {
+        const shown = (await b.state()).saved
+        return shown === null || shown === await b.serverWork(API)
+      }, '저장됨으로 보이면 서버에도 있어야 함', 3000)
+      await b.startEnd()
+      await b.ended()
+    }
+  })
+  await check('real', 'DEBUG 서버 로그에 입력 값·임의 JSON 키·토큰이 없다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const [{ name, value }] = await a.cookies()
+    const bad = { ...BODY, budget: { ...BODY.budget, 'nested-010-1234-5678': 1 }, 'top-900101-1234567': 'x' }
+    const r = await a.api('PUT', API, CONDITIONS, bad)
+    assert.equal(r.status, 400)
+    assert.deepEqual(JSON.parse(r.body), { code: 'INVALID_INPUT', message: '입력한 내용을 확인해 주세요.', retryable: false })
+    await until(() => backend.text.includes('extra_forbidden:body.budget.?'), 'DEBUG 로그')
+    for (const secret of ['합성', '010-1234-5678', '900101-1234567', value, name]) assert.ok(!backend.text.includes(secret), '로그에 노출된 값 있음')
+  })
+}
+
+async function mixedChecks() {
+  await sharedSessionChecks('mixed', MIXED)
+  await check('mixed', '세션은 실제 서버, 상담은 Mock으로 동작한다', async (open) => {
+    const a = await open(`${MIXED}/conditions`)
+    await a.save()
+    assert.equal(await a.serverWork(API), DRAFT.workLocation)
+    await a.link('/chat')
+    await a.lib('chat-store', '(m) => m.askChat("전입신고는 언제까지 해야 하나요?")')
+    await until(async () => (await a.text()).includes('개발용 예시 답변'), 'Mock 상담 답변')
+    await a.shift(31)
+    await until(async () => !(await a.text()).includes('개발용 예시 답변'), '탭 만료')
+    assert.equal(await a.serverWork(API), DRAFT.workLocation)
+  })
+}
+
+async function mockChecks() {
+  const start = proxy.log.length
+  // 화면 이동 뒤에도 Mock 시나리오(주소창 값)를 유지한다.
+  const keepScenario = (tab) => tab.eval("(() => { const push = history.pushState.bind(history); history.pushState = (s, t, url) => push(s, t, url === '/chat' ? '/chat?mock=session-expired' : url) })()")
+  const mockConditions = async (tab) => JSON.parse((await tab.api('GET', '', CONDITIONS)).body).conditions?.workLocation ?? null
+  await check('mock', '저장 → 만료 때 탭의 Mock 세션까지 지우고 다시 저장할 수 있다', async (open) => {
+    const a = await open(`${MOCK}/conditions`)
+    await a.save()
+    await a.shift(31)
+    await until(async () => (await mockConditions(a)) === null, 'Mock 세션 삭제')
+    await assertCleared(a, '만료된 탭')
+    await a.save({ ...DRAFT, workLocation: '합성동래역' })
+    assert.equal(await mockConditions(a), '합성동래역')
+    await a.lib('conditions-store', '(m) => m.resetConditions()')
+    await until(async () => (await mockConditions(a)) === null, '초기화')
+  })
+  await check('mock', '?mock=session-expired: 401이 상담 초안을 지운다', async (open) => {
+    const a = await open(`${MOCK}/chat?mock=session-expired`)
+    await until(async () => (await a.state()).notice === 'session-expired', '만료 처리')
+    await a.lib('chat-store', '(m) => m.setChatDraft("합성 상담 초안")')
+    await a.lib('session', '(m) => import("/src/api/session.ts").then((s) => s.fetchSessionConditions().catch(() => m.sessionMark?.()))')
+    await until(async () => (await a.value('textarea')) === '', '초안 삭제')
+  })
+  await check('mock', 'B3 ?mock=session-expired: 홈에서 보낸 새 질문은 남아 답변까지 표시된다', async (open) => {
+    const a = await open(`${MOCK}/?mock=session-expired`)
+    await keepScenario(a)
+    await a.type('textarea', '합성 새 질문입니다')
+    await a.press('Enter')
+    await until(async () => (await a.state()).notice === 'session-expired', '만료 처리')
+    await until(async () => (await a.turns())[0]?.status === 'done', 'Mock 답변')
+    assert.deepEqual((await a.turns()).map((t) => t.query), ['합성 새 질문입니다'])
+    assert.ok((await a.text()).includes('개발용 예시 답변'))
+  })
+  await check('mock', 'B3 ?mock=session-expired: 홈에서 사진과 함께 보낸 새 질문과 사진이 남고, 보내지 않은 사진은 지운다', async (open) => {
+    const attach = `async (m) => {
+      const canvas = document.createElement('canvas')
+      canvas.width = canvas.height = 64
+      canvas.getContext('2d').fillRect(0, 0, 64, 64)
+      const blob = await new Promise((done) => canvas.toBlob(done, 'image/png'))
+      await m.attachImage(new File([blob], 'synthetic.png', { type: 'image/png' }))
+      return m.getImageState().attachment !== null
+    }`
+    const attached = (tab) => tab.lib('image-store', '(m) => m.getImageState().attachment !== null')
+    const a = await open(`${MOCK}/?mock=session-expired`)
+    assert.equal(await a.lib('image-store', attach), true)
+    await keepScenario(a)
+    await a.type('textarea', '합성 사진 질문')
+    await a.press('Enter')
+    await until(async () => (await a.state()).notice === 'session-expired', '만료 처리')
+    assert.equal(await attached(a), true)
+    assert.deepEqual(await a.lib('chat-store', '(m) => m.getChatState().homeQuestions.map((q) => q.text)'), ['합성 사진 질문'])
+    const b = await open(`${MOCK}/?mock=session-expired`)
+    assert.equal(await b.lib('image-store', attach), true)
+    await b.lib('session', `(m) => import('/src/api/session.ts').then((s) => s.fetchSessionConditions().catch(() => {}))`)
+    assert.equal(await attached(b), false)
+  })
+  await check('mock', '?mock=session-slow: 만료 뒤 늦은 복원 응답을 버린다', async (open) => {
+    const a = await open(`${MOCK}/chat?mock=session-slow`)
+    await a.lib('chat-store', '(m) => m.setChatDraft("합성 상담 초안")')
+    await a.shift(31)
+    await sleep(4000)
+    await assertCleared(a, '만료된 탭')
+    assert.equal((await a.state()).notice, null)
+  })
+  await check('mock', '?mock=session-error: 저장 실패를 저장됨으로 표시하지 않는다', async (open) => {
+    const a = await open(`${MOCK}/conditions?mock=session-error`)
+    await until(async () => (await a.state()).restore === 'error', '복원 실패')
+    await a.startSave()
+    await until(async () => (await a.state()).error !== null, '저장 실패')
+    assert.equal((await a.state()).saved, null)
+  })
+  await check('mock', '실제 백엔드로 나간 요청이 없다', async () => { assert.equal(proxy.log.length, start) })
+}
+
+async function expiryChecks() {
+  // 서버의 1분 미사용 만료를 실제로 기다린다. 여러 확인이 한 번의 대기를 함께 쓰도록 준비 → 대기 → 확인 순서로 실행한다.
+  if (only && only !== 'expiry') return
+  const contexts = []
+  for (let i = 0; i < 7; i++) {
+    const context = await newContext()
+    contexts.push(context)
+    const tab = await Tab.open(context, `${SHORT}/conditions`)
+    await tab.save()
+    browser.listeners.delete(tab.listener)
+    await browser.send('Target.closeTarget', { targetId: tab.targetId })
+  }
+  // B4 준비: 조회 요청을 서버에 도착시키지 않은 채 같은 쿠키로 저장을 성공시킨다.
+  const b4Context = await newContext()
+  const b4 = await Tab.open(b4Context, `${SHORT}/conditions`)
+  await b4.save()
+  let b4Problem = null
+  let b4Get
+  try {
+    const [b4Cookie] = await b4.cookies()
+    b4Get = proxyShort.hold('GET', CONDITIONS, 'request')
+    await b4.lib('client', `(m) => { m.apiGet('${CONDITIONS}', { timeoutMs: 180000 }).then((v) => { window.__late = JSON.stringify(v) }, (e) => { window.__late = e.code }) }`, 'api')
+    await b4Get.arrived
+    await b4.save({ ...DRAFT, workLocation: '합성연산동' })
+    assert.deepEqual((await b4.cookies()).map((c) => c.value), [b4Cookie.value], '같은 세션에 저장')
+  } catch (error) {
+    b4Problem = error // 다른 확인은 계속하고, 아래 B4 확인에서 실패로 기록한다.
+  }
+  console.log('  서버 1분 미사용 만료를 기다리는 중…')
+  await sleep(62_000)
+
+  await record('expiry', 'B4 같은 세션에 저장한 뒤의 실제 만료 401은 화면의 조건을 지운다', async () => {
+    if (b4Problem) throw b4Problem
+    assert.equal((await b4.state()).saved, '합성연산동')
+    b4Get.release()
+    assert.equal((await b4Get.done).status, 401)
+    await until(async () => (await b4.eval('window.__late ?? null')) !== null, '늦은 응답 처리')
+    await until(async () => (await b4.state()).notice === 'session-expired', '만료 처리')
+    await assertCleared(b4, '만료된 탭')
+    assert.equal(await b4.serverWork(API_SHORT), null)
+  })
+  browser.listeners.delete(b4.listener)
+  await closeContext(b4Context)
+
+  await check('expiry', '실제 401 SESSION_EXPIRED가 상담 입력 초안을 지운다', async (open) => {
+    const tab = await open()
+    const get = proxyShort.hold('GET', CONDITIONS, 'response')
+    await tab.go(`${SHORT}/chat`)
+    assert.equal(await get.arrived, 401)
+    await tab.type('textarea', '합성 상담 초안')
+    get.release()
+    await until(async () => (await tab.value('textarea')) === '', '상담 초안 삭제', 5000)
+    assert.ok((await tab.text()).includes('세션이 만료되어'))
+    assert.equal((await tab.state()).notice, 'session-expired')
+  }, contexts[0])
+  await check('expiry', 'B2 늦은 GET 401 응답이 다른 탭의 새 세션 쿠키·조건을 지우지 않는다', async (open) => {
+    const tab = await open()
+    const [old] = await tab.cookies()
+    const get = proxyShort.hold('GET', CONDITIONS, 'response')
+    await tab.go(`${SHORT}/chat`)
+    assert.equal(await get.arrived, 401)
+    const c = await open(`${SHORT}/`)
+    await c.save()
+    assert.equal(await c.serverWork(API_SHORT), DRAFT.workLocation)
+    get.release()
+    const { setCookie, canceled } = await get.done
+    assert.ok(!canceled && setCookie.some((k) => k.startsWith(`${old.name}=`) && /Max-Age=0/i.test(k)), '이전 쿠키 삭제가 실제로 도착함')
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
+    assert.equal(await c.serverWork(API_SHORT), DRAFT.workLocation)
+    assert.equal((await c.state()).saved, DRAFT.workLocation)
+    assert.ok((await c.cookies()).some((k) => k.name !== old.name))
+  }, contexts[1])
+  await check('expiry', 'B2 앱을 거치지 않은 늦은 GET 401 응답도 새 세션 쿠키를 지우지 않는다', async (open) => {
+    const tab = await open(`${SHORT}/`)
+    const get = proxyShort.hold('GET', CONDITIONS, 'response')
+    await tab.startRaw('GET', API_SHORT, CONDITIONS)
+    assert.equal(await get.arrived, 401)
+    await tab.save()
+    assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
+    const before = (await tab.cookies()).map((k) => k.value)
+    get.release()
+    assert.equal((await tab.rawResult()).status, 401)
+    assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
+    assert.ok((await tab.cookies()).every((k) => before.includes(k.value)) && (await tab.cookies()).length > 0)
+  }, contexts[6])
+  await check('expiry', 'B2·B4 같은 탭에서 새로 저장한 뒤 도착한 이전 401이 새 세션·쿠키·화면을 지우지 않는다', async (open) => {
+    const tab = await open(`${SHORT}/`)
+    const get = proxyShort.hold('GET', CONDITIONS, 'response')
+    await tab.lib('client', `(m) => { m.apiGet('${CONDITIONS}', { timeoutMs: 60000 }).then((v) => { window.__late = JSON.stringify(v) }, (e) => { window.__late = e.code }) }`, 'api')
+    assert.equal(await get.arrived, 401)
+    await tab.save()
+    get.release()
+    assert.equal((await get.done).canceled, false)
+    await until(async () => (await tab.eval('window.__late ?? null')) === 'ABORTED', '늦은 응답 무시')
+    assert.equal((await tab.state()).saved, DRAFT.workLocation)
+    assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
+  }, contexts[2])
+  await check('expiry', 'B3 만료 뒤 홈에서 보낸 새 질문이 실제 API 모드에서 사라지지 않는다(상담 API는 미구현)', async (open) => {
+    const tab = await open(`${SHORT}/`)
+    await tab.type('textarea', '합성 새 질문입니다')
+    const get = proxyShort.hold('GET', CONDITIONS, 'response')
+    await tab.press('Enter')
+    assert.equal(await get.arrived, 401)
+    get.release()
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
+    await until(async () => (await tab.turns())[0]?.status === 'error', '미구현 안내')
+    assert.deepEqual((await tab.turns()).map((t) => t.query), ['합성 새 질문입니다'])
+    const text = await tab.text()
+    assert.ok(text.includes('합성 새 질문입니다') && !text.includes(DRAFT.workLocation), '새 질문만 남고 이전 조건은 없음')
+    assert.equal(tab.requests.filter((r) => r === 'POST /api/chat').length, 1, '중복 전송 없음')
+  }, contexts[3])
+  await check('expiry', 'B3 혼합 모드에서 새 질문이 Mock 답변까지 정상 처리된다', async (open) => {
+    const tab = await open(`${MIXED_SHORT}/`)
+    await tab.type('textarea', '합성 새 질문입니다')
+    await tab.press('Enter')
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
+    await until(async () => (await tab.turns())[0]?.status === 'done', 'Mock 답변')
+    assert.deepEqual((await tab.turns()).map((t) => t.query), ['합성 새 질문입니다'])
+    // 이어지는 질문도 정상 처리되고, 새 세션 저장도 된다.
+    await tab.lib('chat-store', '(m) => m.askChat("합성 다음 질문")')
+    await until(async () => (await tab.turns())[1]?.status === 'done', '다음 답변')
+    await tab.save()
+    assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
+  }, contexts[4])
+  await check('expiry', '만료 뒤 화면 안내와 새 저장이 정상 동작한다', async (open) => {
+    const tab = await open(`${SHORT}/conditions`)
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 안내')
+    await assertCleared(tab, '만료된 탭')
+    assert.deepEqual(await tab.cookies(), [], '만료된 쿠키 삭제')
+    await tab.save()
+    assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
+  }, contexts[5])
+}
+
+async function main() {
+  assert.ok(PYTHON, 'backend/.venv가 필요합니다.')
+  assert.ok(CHROME, 'Chrome을 찾지 못했습니다. CHROME_PATH를 지정하세요.')
+  proxy = await Proxy.start(8010, 8012)
+  proxies.push(proxy)
+  proxyShort = await Proxy.start(8011, 8013)
+  proxies.push(proxyShort)
+  backend = startBackend(8012, [REAL, MIXED, MOCK].join(','))
+  startBackend(8013, [SHORT, MIXED_SHORT].join(','), 1)
+  startVite(5190, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API })
+  await up(REAL)
+  startVite(5193, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API_SHORT })
+  startVite(5191, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API })
+  startVite(5192, { VITE_USE_MOCK: 'true', VITE_API_BASE_URL: '' })
+  startVite(5194, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API_SHORT })
+  await Promise.all([MIXED, MOCK, SHORT, MIXED_SHORT, 'http://127.0.0.1:8012/api/health/live', 'http://127.0.0.1:8013/api/health/live'].map(up))
+  const chrome = launch(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(temp, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'])
+  const endpoint = await until(() => /DevTools listening on (ws:\S+)/.exec(chrome.text)?.[1], 'Chrome 시작')
+  browser = await Cdp.connect(endpoint)
+  const { product } = await browser.send('Browser.getVersion')
+  console.log(`${product} · 대상 ${ROOT === HERE ? '현재 작업 트리' : 'MOVEHOME_ROOT 사본'}`)
+  // Vite의 첫 의존성 준비로 생기는 새로고침이 검증에 섞이지 않게 먼저 열어 둔다.
+  for (const origin of [REAL, MIXED, MOCK, SHORT, MIXED_SHORT]) {
+    const context = await newContext()
+    const tab = await Tab.open(context, `${origin}/conditions`)
+    await until(async () => ['done', 'error'].includes((await tab.state()).restore), `${origin} 준비`)
+    await tab.go(`${origin}/chat`)
+    await sleep(500)
+    browser.listeners.delete(tab.listener)
+    await closeContext(context)
+  }
+  await realChecks()
+  await mixedChecks()
+  await mockChecks()
+  await expiryChecks()
+}
+
+async function cleanup() {
+  const problems = []
+  const step = async (what, run) => {
+    try {
+      await run()
+    } catch (error) {
+      problems.push(`${what}: ${error.message}`)
+    }
+  }
+  await step('Chrome', async () => browser?.close())
+  for (const child of children) await step('프로세스', () => stop(child))
+  for (const one of proxies) await step('프록시', () => within(one.stop(), 5000, '프록시 종료'))
+  // rmSync는 쓰지 않는다. Windows의 Node 24.12에서 한글이 든 경로를 재귀 삭제하면 프로세스가 비정상 종료한다.
+  for (const dir of caches) await step('Vite 캐시', () => rm(dir, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }))
+  await step('임시 폴더', () => rm(temp, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 }))
+  return problems
+}
+
+let failure = null
+try {
+  await main()
+} catch (error) {
+  failure = error
+  console.error(error)
+}
+const problems = await cleanup()
+const passed = results.filter(Boolean).length
+console.log(`\nE2E 전체 ${results.length} · 통과 ${passed} · 실패 ${results.length - passed}${problems.length > 0 ? ` · 정리 실패 ${problems.join(', ')}` : ' · 정리 완료'}`)
+// process.exit()로 끊지 않는다. Windows의 Node 24.12에서 닫히는 중인 연결이 있으면 libuv 단언으로 비정상 종료한다.
+// 모든 자원을 닫았으므로 이벤트 루프가 비면 아래 종료 코드로 끝난다.
+process.exitCode = !failure && problems.length === 0 && results.length > 0 && passed === results.length ? 0 : 1

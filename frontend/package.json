@@ -7,7 +7,9 @@
     "dev": "vite",
     "build": "tsc -b && vite build",
     "lint": "oxlint",
-    "preview": "vite preview"
+    "preview": "vite preview",
+    "test": "node --test --test-force-exit tests/session.test.mjs",
+    "test:e2e": "node tests/e2e/session-tabs.mjs"
   },
   "dependencies": {
     "@tanstack/react-query": "^5.108.1",

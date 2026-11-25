@@ -25,6 +25,7 @@ export const sessionHandlers = [
     }
     return HttpResponse.json({ isMock: true, conditions: stored })
   }),
+  http.post('*/api/session', async () => (await common()) ?? new HttpResponse(null, { status: 204 })),
   http.put('*/api/session/conditions', async ({ request }) => {
     const failed = await common()
     if (failed) return failed

@@ -57,9 +57,9 @@ class VectorHolder:
 
 def touch_session(request: Request) -> None:
     """세션 쿠키가 붙은 API 요청을 마지막 활동으로 기록한다(30분 미사용 기준). 만료된 세션은 여기서 지워진다."""
-    token = request.cookies.get(request.app.state.settings.session_cookie_name)
-    if token:
-        request.app.state.sessions.lookup(token, touch=True)
+    tokens = session.session_tokens(request)
+    if tokens:
+        request.app.state.sessions.resolve(tokens, touch=True)
 
 
 async def _sweep_forever(store: SessionStore, interval_s: int) -> None:

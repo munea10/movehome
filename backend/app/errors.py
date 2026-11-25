@@ -10,6 +10,8 @@ from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
+from .schemas import SCHEMA_FIELDS
+
 logger = logging.getLogger("movehome.error")
 
 MESSAGES: dict[str, str] = {
@@ -18,7 +20,7 @@ MESSAGES: dict[str, str] = {
     "METHOD_NOT_ALLOWED": "지원하지 않는 요청 방식이에요.",
     "PAYLOAD_TOO_LARGE": "요청 크기가 너무 커요.",
     "UNSUPPORTED_MEDIA_TYPE": "지원하지 않는 요청 형식이에요.",
-    "SESSION_EXPIRED": "일정 시간 사용하지 않아 입력한 조건과 대화가 삭제됐어요. 다시 입력해 주세요.",
+    "SESSION_EXPIRED": "세션이 종료되었거나 만료되었습니다. 다시 이용해 주세요.",
     "UNAUTHORIZED": "인증이 필요해요.",
     "FORBIDDEN": "이 작업을 할 수 있는 권한이 없어요.",
     "CONFLICT": "이미 진행 중인 작업이 있어요.",
@@ -54,6 +56,26 @@ def error_response(status: int, code: str, retryable: bool | None = None, header
     return response
 
 
+# 검증 오류 위치에는 사용자가 만든 JSON 키가 들어올 수 있으므로, 이 이름만 로그에 남긴다.
+_LOC_NAMES = SCHEMA_FIELDS | {"body", "query", "path", "header", "cookie"}
+_MAX_LOGGED_ERRORS = 10
+
+
+def _safe_validation_errors(exc: RequestValidationError) -> list[str]:
+    """'오류 분류:위치' 목록. 분류는 pydantic의 고정 코드이고, 위치는 스키마 필드 이름과 목록 순번만 쓴다(입력 값·임의 키 제외)."""
+    found: dict[str, None] = {}
+    for error in exc.errors():
+        kind = str(error.get("type", ""))
+        loc = list(error.get("loc", ()))
+        names = [str(p) if isinstance(p, int) or p in _LOC_NAMES else "?" for p in loc]
+        if kind == "extra_forbidden" and names:
+            names[-1] = "?"  # 스키마에 없는 키는 항상 사용자 입력이다.
+        found[f"{kind}:{'.'.join(names)}"] = None
+        if len(found) >= _MAX_LOGGED_ERRORS:
+            break
+    return list(found)
+
+
 _HTTP_CODES = {400: "INVALID_INPUT", 404: "NOT_FOUND", 405: "METHOD_NOT_ALLOWED", 413: "PAYLOAD_TOO_LARGE", 415: "UNSUPPORTED_MEDIA_TYPE"}
 
 
@@ -64,8 +86,8 @@ def install_error_handlers(app: FastAPI) -> None:
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):
-        # 어떤 필드가 틀렸는지(위치)만 디버그 로그에 남기고 값은 남기지 않는다.
-        logger.debug("validation_failed fields=%s", [".".join(map(str, e.get("loc", ()))) for e in exc.errors()])
+        # 오류 분류와 스키마 필드 이름만 디버그 로그에 남기고, 값과 사용자가 만든 키는 남기지 않는다.
+        logger.debug("validation_failed errors=%s", _safe_validation_errors(exc))
         return error_response(400, "INVALID_INPUT")
 
     @app.exception_handler(StarletteHTTPException)

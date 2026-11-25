@@ -1,12 +1,13 @@
 import { ArrowUp, ImagePlus, X } from 'lucide-react'
-import { useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
+import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
 import { MAX_QUESTION, stageHomeQuestion } from '@/lib/chat-store'
 import { cn } from '@/lib/cn'
-import { attachImage, getImageState, removeAttachment, subscribeImage } from '@/lib/image-store'
+import { attachImage, getImageState, markAttachmentSentFromHome, removeAttachment, subscribeImage } from '@/lib/image-store'
 import { IMAGE_ACCEPT } from '@/lib/image-upload'
+import { registerSessionPart, scheduleSessionCheck } from '@/lib/session'
 
 const FAQ = ['전입신고는 언제까지 해야 하나요?', '확정일자는 어디서 받나요?', '대형폐기물은 어떻게 버려요?', '청년이 받을 수 있는 혜택이 있나요?']
 
@@ -19,6 +20,15 @@ export function AskBox() {
   const [error, setError] = useState<string | null>(null)
   // 첨부 사진은 상담과 같은 공통 저장소에 둔다: 같은 검증(형식·용량·손상·위장)을 거치고, 30분 미사용 때 함께 지워진다.
   const { attachment: image, previewUrl: preview, attachError, checking } = useSyncExternalStore(subscribeImage, getImageState)
+
+  // 아직 보내지 않은 질문도 세션 만료·종료 때 함께 지운다(NFR-003).
+  const hasText = text !== ''
+  useEffect(() => {
+    if (!hasText) return
+    const unregister = registerSessionPart({ hasData: () => true, expire: () => setText('') })
+    scheduleSessionCheck()
+    return unregister
+  }, [hasText])
 
   const length = text.trim().length
   const tooLong = text.length > MAX_QUESTION
@@ -41,6 +51,7 @@ export function AskBox() {
     if (!canSubmit) return setError('질문을 입력하거나 사진을 첨부해 주세요.')
     // 사진은 공통 저장소에 남아 있고, 상담 화면에서 사용자가 확인한 뒤 보낸다. 질문 문장이 있으면 함께 보관한다.
     if (image) {
+      markAttachmentSentFromHome()
       if (length > 0) stageHomeQuestion(text, true)
     } else if (!stageHomeQuestion(text)) {
       return

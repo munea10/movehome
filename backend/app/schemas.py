@@ -79,6 +79,10 @@ def _within(value: int, name: str) -> bool:
     return low <= value <= high
 
 
+# 로그에 남겨도 되는 요청 필드 이름(사용자가 만든 키와 구분하는 허용 목록)
+SCHEMA_FIELDS = frozenset(LivingConditions.model_fields) | frozenset(Budget.model_fields)
+
+
 class ConditionsResponse(BaseModel):
     conditions: dict | None
 

@@ -1,3 +1,4 @@
+import { handleServerExpiry, sessionMark } from '@/lib/session'
 import { ApiError, fallbackMessage, toApiErrorCode } from './errors'
 
 export { ApiError } from './errors'
@@ -68,10 +69,12 @@ async function request(
   body: Body,
   opts: JsonOptions | NoContentOptions = {},
 ): Promise<unknown> {
+  const sent = sessionMark()
   const timeout = AbortSignal.timeout(opts.timeoutMs ?? REQUEST_TIMEOUT_MS.default)
   const signal = opts.signal ? AbortSignal.any([opts.signal, timeout]) : timeout
 
-  const init: RequestInit = { method, credentials: 'include', signal }
+  // no-store: 멈춘 조회가 HTTP 캐시 잠금으로 같은 주소의 저장(다른 탭 포함)을 막지 않게 하고, 세션 응답을 캐시에 남기지 않는다.
+  const init: RequestInit = { method, credentials: 'include', cache: 'no-store', signal }
   if (body && 'json' in body) {
     init.headers = { 'Content-Type': 'application/json' }
     init.body = JSON.stringify(body.json)
@@ -111,6 +114,10 @@ async function request(
     }
     const { code, message, retryable } = payload as Record<string, unknown>
     const errorCode = toApiErrorCode(code)
+    // 만료는 어느 API에서 알게 되든 공통으로 처리한다. 이전 세션에서 보낸 요청의 늦은 응답이면 취소된 요청으로 본다.
+    if (errorCode === 'SESSION_EXPIRED' && !(await handleServerExpiry(sent))) {
+      throw new ApiError(response.status, 'ABORTED', fallbackMessage('ABORTED'))
+    }
     throw new ApiError(
       response.status,
       errorCode,
@@ -135,6 +142,10 @@ export function apiPut<T>(path: string, json: unknown, opts?: JsonOptions): Prom
 export function apiPut(path: string, json: unknown, opts?: JsonOptions | NoContentOptions): Promise<unknown> {
   return request('PUT', path, { json }, opts)
 }
+
+/** 본문 없이 보내고 204 응답만 성공으로 보는 요청 */
+export const apiPostEmpty = (path: string, opts?: RequestOptions): Promise<void> =>
+  request('POST', path, undefined, { ...opts, responseType: 'no-content' }) as Promise<void>
 
 /** 본문 없는 204 응답만 성공으로 보는 삭제 요청 */
 export const apiDelete = (path: string, opts?: RequestOptions): Promise<void> =>
