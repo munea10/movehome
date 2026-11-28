@@ -69,9 +69,12 @@ VITE_USE_MOCK=false VITE_API_BASE_URL=http://localhost:8000 npm run dev
 | `SESSION_COOKIE_SECURE` | 운영 필수 | HTTPS 운영에서 `true`(운영 환경에서 false면 시작하지 않음) |
 | `SESSION_IDLE_MINUTES` | 아니요 | 세션 미사용 만료(기본 30) |
 | `DATA_GO_KR_SERVICE_KEY` | 수집할 때 | 공공데이터포털 일반 인증키. 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않음 |
+| `NEIS_API_KEY` | 학교 수집할 때 | NEIS 교육정보 개방 포털 인증키(DATA-05). 없으면 샘플 5건만 나오므로 수집하지 않음 |
+| `KAKAO_LOCAL_ENABLED`·`KAKAO_REST_API_KEY` | 지도 조회할 때 | 카카오 로컬 REST API(DATA-06, 서버 전용 키). 기본 false면 호출하지 않음 |
+| `KAKAO_DAILY_CALL_LIMIT`·`KAKAO_CACHE_TTL_S` | 아니요 | 하루 요청 상한(기본 1000, 재시도 포함), 메모리 캐시 시간(기본·최대 86400초) |
 | `APP_ENV`, `LOG_LEVEL` | 아니요 | `production`이면 API 문서 비활성 |
 
-다음 연동 단계에서 필요한 API Key(현재 코드에서 읽지 않음): LLM/VLM API Key, 임베딩 API Key, NEIS 교육정보 개방 포털 인증키, 카카오 REST API 키(서버용). 카카오맵 JavaScript 키는 프론트용 공개 키로 별도 관리한다.
+카카오맵 JavaScript 키는 프론트용 공개 키(`frontend/.env`의 `VITE_KAKAO_MAP_JS_KEY`)로 별도 관리하며, REST API 키를 프론트에 넣지 않는다.
 
 ## 테스트
 ```bash
@@ -88,9 +91,13 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 | `POST /api/benefits`, `GET /api/benefits/{id}` | 구현(수집한 DATA-01만 조회). 한 번도 수집하지 않았으면 503 `SERVICE_UNAVAILABLE` |
 | `GET /api/data-sources` | 구현(DATA-01~07, 실제 수집 상태 표시) |
 | `/api/admin/*` | 관리자 인증 구현 전이라 항상 403 `FORBIDDEN`(Mock 인증·클라이언트 표시를 신뢰하지 않음) |
-| `/api/chat`, `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/schools/search`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
+| `POST /api/schools/search` | 구현(FR-015·016). 본문 `{query, radiusM: 2000\|5000}`. 위치는 도시철도역 이름 → 학교 이름 → 행정동 이름 → 카카오 주소 변환(켜져 있을 때만) 순. 검증 좌표가 있는 운영 초·중·고만, 직선거리순, 개교 예정·좌표 없음·주소 바뀐 좌표·재검토 좌표 제외, `coverage`로 위치 미확인 학교 수 안내. 학교 자료 미수집 503 `DATA_UNAVAILABLE`, 위치를 정할 수 없고 주소 변환도 못 쓰면 503 `GEOCODER_UNAVAILABLE`(임의 좌표 없음), 못 찾으면 200 `locationFound:false` |
+| `POST /api/neighborhoods/recommend`, `POST /api/neighborhoods/compare` | 구현(FR-007·008·009, COMP-06). 점수 공식은 임시 정책(`app/neighborhoods.py` 참고). 행정동 목록·대표 좌표가 없으면 503 `DATA_UNAVAILABLE`(이 브랜치는 아직 없음). 일부 근거(전월세·역·시설)가 없으면 결과와 함께 `coverage.complete=false`·`missing`·`notes` |
+| `/api/chat`, `/api/chat/image`, `/api/locations/suggest`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
 
 오류 응답은 항상 `{code, message, retryable}`이며 메시지는 코드별 고정 문구다(요청 값을 되돌려주지 않음). 검증 실패는 400 `INVALID_INPUT`.
+
+운영 차단(DATA-05·06 잔여 결함 해결 전): `APP_ENV=production`이면 카카오 REST(주소 변환·시설 검색)를 쓰지 않고(`MAP_BLOCKED`), `collect schools`·`collect school-locations`도 실행하지 않는다. 학교 조회는 이미 검증된 좌표와 역·학교·행정동 이름으로만 위치를 정한다.
 
 ## 공공데이터 수집 (DATA-01 공공서비스 혜택)
 1. [공공데이터포털 15113968](https://www.data.go.kr/data/15113968/openapi.do)에 로그인해 활용신청(무료, 자동승인)하고 마이페이지에서 일반 인증키를 확인한다.
@@ -108,6 +115,58 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 - 대상연령이 없는 혜택은 목록에 `※ 연령 조건 확인 필요`, 종료일이 명확히 지난 회차는 `※ 접수 기간 지남(날짜까지)`을 붙이고 뒤에 보여 준다(한국 날짜 기준, 상시·불명확·날짜 역전은 판단하지 않음). 저장된 원문은 바꾸지 않는다.
 - 결과 건수와 실패 코드는 `collection_jobs`(stats, failure_code)에 남는다. 요청 URL·인증키·응답 원문은 남기지 않는다.
 
+## 학교 기본정보 수집 (DATA-05 NEIS)
+1. [나이스 교육정보 개방 포털](https://open.neis.go.kr/portal/guide/actKeyPage.do)에 로그인해 인증키를 신청한다(신청 즉시 발급, 마이페이지에서 확인).
+2. `backend/.env`에 `NEIS_API_KEY=인증키`를 넣는다. 커밋·공유하지 않는다(이용약관상 키 공개 금지).
+3. 학기마다 한 번 실행한다. 여러 번 실행해도 안전하다.
+```bash
+.venv/bin/python -m app.db.migrate
+.venv/bin/python -m app.cli collect schools --dry-run   # 저장하지 않고 건수·학교급만 확인
+.venv/bin/python -m app.cli collect schools             # 실제 적재(종료 코드: 성공 0, 실패 1, 설정 없음 2)
+```
+- 공식 확인(2026-11-28): `GET https://open.neis.go.kr/hub/schoolInfo`(KEY, Type=json, pIndex, pSize=100, ATPT_OFCDC_SC_CODE=C10 부산광역시교육청). 이용 허락 범위 제한없음, 저작자 및 출처 표시 조건. 오류 코드표·pSize 최대값·호출 한도는 공식 페이지에 없어 미확인이며, 정상 코드 `INFO-000`이 아니면 모두 실패로 처리한다.
+- 실제 확인(2026-11-28): 부산 672건(7쪽). 서버는 `Accept: application/json` 머리글이 있으면 HTTP 500을 돌려주므로 클라이언트는 Accept를 보내지 않는다.
+- 원천 값만 저장한다(학교명·학교종류·설립·남녀공학·도로명주소·우편번호·전화·홈페이지·관할 교육지원청·원천 수정일). NEIS는 좌표를 주지 않으므로 `lat`·`lng`는 비워 두며 수집기는 좌표를 쓰지 않는다.
+- 학교 코드가 빈 행(개교 전 가칭 학교)은 임의 ID를 만들지 않고 적재하지 않으며, 이름·학교종류·설립일을 CLI 출력과 건수로 남긴다(원본 응답 파일도 보관). 도로명주소가 없는 학교(실제 7곳, 한국과학영재학교 등)는 주소·구·군을 비운 채 저장하고 `address_status=missing`으로 표시한다(좌표 연결 안 함). 구·군은 도로명주소의 구·군 이름(`부산광역시`·`부산` 다음)이 정확히 맞을 때만 정한다. 설립일(FOND_YMD)이 미래면 개교 예정 학교다.
+- 모든 페이지가 완전할 때만 한 트랜잭션으로 반영한다. 페이지 간 전체 건수 변화·행 수 불일치·학교 코드 중복·항목 누락·자료형 이상이면 반영하지 않는다.
+- 부산광역시교육청(C10) 학교에 다른 시·도로 시작하는 주소가 오면(`서울특별시`·`경남` 등) `SOURCE_REGION_MISMATCH`로 전체를 거부한다. `부산 …` 줄임 표기와 시·도 표기가 없는 주소는 거부하지 않는다.
+- 설립일이 조회일(KST)보다 미래면 개교 예정(`opening_status=planned`)으로 보고 운영 학교 반경 조회(`SchoolRepository.near`)에서 뺀다. 설립일로 폐교를 추정하지 않는다.
+- 학교 수집과 좌표 연결은 같은 advisory lock을 써서 동시에 실행되지 않는다.
+- 삭제·제공 종료 표시를 하지 않는다(DATA-03·04와 같은 정책). 저장된 학교가 새 응답에 하나라도 없으면 `SOURCE_MISSING_EXISTING`으로 전체를 거부하고 기존 데이터·최근 수집일을 유지한다. 폐교·운영 종료는 공식 근거를 확인한 별도 절차로만 반영한다(미구현, 후속 관리자 기능).
+
+## 학교 좌표 연결 (DATA-05-LOC 전국초중등학교위치표준데이터)
+1. [공공데이터포털 15021148](https://www.data.go.kr/data/15021148/standard.do)에서 CSV를 내려받아 `data/raw/schools/`에 둔다(제공 한국교육시설안전원, 소관 교육부, 수시 갱신).
+2. 학교 기본정보를 먼저 수집한 뒤 연결한다. 여러 번 실행해도 안전하다.
+```bash
+.venv/bin/python -m app.cli collect school-locations --file ../data/raw/schools/<파일>.csv --dry-run   # 연결 결과만 확인
+.venv/bin/python -m app.cli collect school-locations --file ../data/raw/schools/<파일>.csv
+```
+- 두 원천의 식별자 체계가 다르다(위치 자료 학교ID `B000012153`·교육청 `7150000`, NEIS 학교코드 7자리·`C10`). 그래서 학교명·학교급·구·군·도로명주소(도로명+건물번호)·설립형태가 모두 맞고 후보가 하나일 때만 연결한다. 이름만 같거나 후보가 여럿이면 미연결로 두고 사유(`address_mismatch`·`district_mismatch`·`ambiguous_candidates`·`location_conflict`·`not_opened_yet`·`level_not_in_location_data` 등)를 남긴다.
+- 운영상태가 `운영`이 아니거나 좌표가 숫자가 아니거나 부산 범위(위도 34.85~35.45, 경도 128.70~129.40) 밖이면 그 행을 쓰지 않는다. 좌표를 만들지 않는다.
+- 반영 트랜잭션 안에서 학교 행을 잠그고 매칭에 쓴 주소가 지금도 같은지 다시 확인한다(다르면 `SOURCE_CHANGED`로 전체 롤백).
+- 이미 검증된 좌표에서 새 파일의 좌표가 500m(`MAX_COORD_SHIFT_M`, 공식 기준이 아닌 임시 검토 기준: 학교 부지 크기를 넘는 거리)보다 멀리 바뀌면 주소 변경 여부와 관계없이 자동 반영하지 않고 기존 좌표·출처를 둔 채 `location_review=COORDINATE_JUMP`와 새 값을 기록한다(실제 이전도 공식 근거 확인 전까지 보류). 검토 표시는 재수집·주소 표기 변경으로 풀리지 않으며, 새 파일 좌표가 기준 안으로 돌아올 때만 해제된다. 주소 표기만 바뀐 경우(괄호 부기·띄어쓰기, 정규화 키 같음)는 검증된 좌표를 계속 쓰고, 실질적으로 바뀐 주소에는 이전 좌표를 노출하지 않는다(`location_stale`).
+- 좌표 출처 기준일(`data_sources.base_date`)은 실제 저장된 좌표의 최신 위치 자료 기준일이다(검토 보류 후보 제외). 입력 파일 기준일은 작업 이력(`collection_jobs.base_date`)에 따로 남는다.
+- 학교정보 기준일(`base_date`)과 좌표 기준일(`location_base_date`, 데이터기준일자)을 따로 저장한다. 이미 연결된 학교가 새 파일에서 연결되지 않으면 전체를 거부한다(누락만으로 좌표를 지우지 않음). 연결 뒤 NEIS 주소가 바뀌면 좌표는 남기되 조회에서 쓰지 않는다(`location_stale`, 재확인 필요).
+
+## 부산 행정동·관할 법정동·대표 좌표 (ADM-01·ADM-02, 동네 추천 단위)
+```bash
+.venv/bin/python -m app.cli collect admin-dongs --file ../data/raw/admin_dongs/jscode20261111.zip \
+    --sgis "../data/raw/admin_dongs/국가데이터처_SGIS 행정구역 통계 및 경계_20250630.zip" --dry-run   # 저장 없이 확인
+```
+- 행정안전부 「행정기관(행정동) 및 관할구역(법정동) 코드」(KIKcd_H·KIKcd_B·KIKmix, CP949 고정폭)에서 말소되지 않은 부산 행정동과 관할 법정동을 읽는다. 행정동 코드와 법정동 코드는 다른 체계이며 섞지 않는다. 법정동이 여러 행정동에 걸칠 수 있다(N:M).
+- 대표 좌표는 SGIS 행정동 경계(UTM-K)에서 같은 시군구·같은 이름(행정안전부 '영주제1동' ↔ SGIS '영주1동' 표기 차이만 허용)이 1:1일 때만 연결하고, 경계 안에 있는 점(가장 넓은 조각의 면적 중심 또는 내부 가로선 구간의 가운데)을 WGS84로 바꿔 저장한다. 연결되지 않으면 좌표를 비워 둔다(구·군청 좌표 대체 금지). 코드 기준일과 경계 기준일을 따로 저장한다.
+- 행을 지우지 않는다. 저장된 행정동이 새 원천에 없으면 전체 거부, 원천에서 빠진 관할 관계는 `ended_at`만 남긴다.
+- 전월세는 한 행정동에만 속한 법정동의 거래만 그 행정동에 넣는다(여러 행정동에 걸친 법정동은 중복 집계하지 않도록 제외).
+
+## 지도·주변 시설 (DATA-06 카카오)
+- 서버 `app/map_service.py`(COMP-10)가 카카오 로컬 REST API로 주소 → 좌표 변환과 카테고리 장소 검색을 한다. `KAKAO_LOCAL_ENABLED=true`와 REST API 키가 있을 때만 호출하며, 꺼져 있거나 실패해도 다른 API는 그대로 동작한다.
+- 카카오 무료 쿼터는 개발자 계정의 **첫 번째로 활성화한 앱에만** 있고(2026-07-21 변경), 초과분은 비즈월렛 연결 시 유료다(카테고리 검색 2원/건). 이 서버는 하루 요청 상한(`KAKAO_DAILY_CALL_LIMIT`)에 닿으면 보내지 않는다.
+- 결과는 서버 메모리에만 최대 24시간 캐시하고 DB·파일·로그에 저장하지 않는다(운영정책 제5조 제20·30호). 메타(total_count·pageable_count·is_end의 자료형과 pageable ≤ total·쪽당 30건 이하)와 모든 문서(좌표 문자열의 유한성·대한민국 범위, 장소 ID·이름, 주소 이름)를 확인한 정상 응답만 캐시한다. 잘못된 문서가 하나라도 있으면 응답 전체를 오류로 본다. 끝(is_end)이 아닌데 빈 쪽이면 불완전으로 표시한다. 거리는 모두 직선거리(Haversine)이며 반경 판정은 반올림 전 값으로 한다(표시만 반올림). 시설 수는 카카오 검색 결과 기준이다(최대 45쪽 × 15건, 실제 예: 부산시청 500m 카페 total 89·pageable 45).
+- `complete=True`는 마지막 쪽까지 받았고, 고유 장소 ID 수·쪽 간 메타·노출 한도가 맞고, 중복·형식 불량·분류 불일치가 없을 때만이다. 영향은 `quality`(중복·형식 불량·다른 분류·반경 밖·결과 제한·메타 변화·노출 한도)로 따로 센다.
+- 공원·도서관·체육시설은 카테고리 코드가 없어 키워드 검색(`/v2/local/search/keyword.json`)과 분류명 필터를 쓴다(공원 `여행 > 공원`, 도서관 `… > 도서관`, 체육시설 `스포츠,레저 > 스포츠시설`, 2026-11-28 실제 응답 확인). 키워드 결과는 항상 `complete=False`(실제 시설 전체 수가 아님).
+- 운영 제한: 일일 상한·캐시는 프로세스 메모리 기준이라 재시작하면 초기화되고 워커가 여럿이면 따로 센다. 카카오 콘솔의 실제 사용량과 다를 수 있으므로 운영 전 공유 저장소(예: DB의 날짜별 카운터) 기반 상한이나 콘솔 사용량 알림이 필요하다(미구현). 키워드 검색은 시설 종류마다 호출이 늘어나므로(쪽당 1회) 추천 계산에 쓸 때는 반경·결과 상한을 작게 둔다.
+- 프론트 지도는 카카오맵 JavaScript SDK(`frontend/src/lib/kakao-map-sdk.ts`, JavaScript 키 + 등록 도메인)로 그린다. 화면 연결은 후속 단계다.
+
 ## 데이터 출처·이용 조건 (NFR-010)
 | ID | 데이터 | 제공 기관 | 이용 조건(2026-11-25 공식 페이지) | 상태 |
 |---|---|---|---|---|
@@ -115,8 +174,11 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 | DATA-02 | [아파트 전월세 실거래가 자료](https://www.data.go.kr/data/15126474/openapi.do) | 국토교통부 | 이용허락범위 제한 없음 | 미수집 |
 | DATA-03 | [도시철도 역정보](https://www.data.go.kr/data/3077187/fileData.do) | 부산교통공사 | 이용허락범위 제한 없음 | 미수집 |
 | DATA-04 | [전국생활쓰레기배출정보표준데이터](https://www.data.go.kr/data/15025450/standard.do) | 행정안전부(지자체 등록) | 이용허락범위 제한 없음 | 미수집 |
-| DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한 없음, 출처 표시 | 미수집 |
-| DATA-06 | 카카오맵·로컬 API | 카카오 | 이용약관 저장·캐시 범위 확인 전 | 미연동 |
+| DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한없음, 저작자·출처 표시(2026-11-28 재확인) | 실제 수집(테스트 DB만: `real_data05` 657곳, 주소 없는 학교 저장 정책으로 재계산 664곳), 개발 DB 미적재 |
+| ADM-01 | 행정기관(행정동) 및 관할구역(법정동) 코드(jscode20261111) | 행정안전부 | 이용 조건 확인 필요 | 수집기 구현, 실제 원천 확인(테스트 임시 스키마) |
+| ADM-02 | SGIS 행정구역 경계(행정동, 2025년 2분기) | 국가데이터처 | 이용 조건 확인 필요 | 대표 좌표 산출, 실제 원천 확인(테스트 임시 스키마) |
+| DATA-05-LOC | [전국초중등학교위치표준데이터](https://www.data.go.kr/data/15021148/standard.do) | 한국교육시설안전원(소관 교육부) | 페이지에 이용허락범위 표기 없음(무료, 포털 정책 확인 필요) | 실제 연결 603곳(테스트 DB `real_data05`만) |
+| DATA-06 | 카카오맵·로컬 API | 카카오 | 사용자 환경 개선 목적 캐시만·최신 유지, 사전 승낙 없는 DB화 금지(운영정책 제5조, 2026-11-28 확인) | 서버 연동 기반 구현, 실제 REST 5회·지도 SDK 표시 확인(2026-11-28, 기본 비활성) |
 | DATA-07 | 정착 안내 문서 | 부산시·구·군 | 문서별 공공누리 유형 확인 전 | 미수집 |
 
 ## Vector Store 색인 규칙

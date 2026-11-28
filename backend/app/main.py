@@ -15,8 +15,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from .config import Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
+from .map_service import MapService
 from .middleware import RequestMiddleware, configure_logging
-from .routes import admin, benefits, data_sources, health, pending, session
+from .routes import admin, benefits, data_sources, health, neighborhoods, pending, schools, session
 from .sessions import SessionStore
 from .vector_store import VectorStore, connect_chroma
 
@@ -105,6 +106,8 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.state.db = db
     app.state.sessions = store
     app.state.vector = VectorHolder(settings)
+    # DATA-06 카카오 로컬 API(COMP-10). 설정만 읽고 외부 호출은 하지 않는다. 꺼져 있거나 실패해도 다른 기능은 그대로 동작한다.
+    app.state.map_service = MapService.from_settings(settings)
 
     install_error_handlers(app)
     app.include_router(health.router)
@@ -112,6 +115,8 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.include_router(admin.router)
     app.include_router(benefits.router)
     app.include_router(data_sources.router)
+    app.include_router(schools.router)
+    app.include_router(neighborhoods.router)
     app.include_router(pending.router)
 
     # 나중에 추가한 미들웨어가 바깥쪽이다: CORS → 요청 처리(로깅·크기·출처) → 라우터

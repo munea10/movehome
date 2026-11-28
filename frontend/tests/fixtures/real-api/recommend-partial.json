@@ -1,0 +1,280 @@
+{
+ "status": 200,
+ "body": {
+  "neighborhoods": [
+   {
+    "id": "2600000002",
+    "name": "합성2동",
+    "district": "해운대구",
+    "center": {
+     "lat": 35.17,
+     "lng": 129.13596481899364
+    },
+    "rent": null,
+    "station": {
+     "name": "합성2동역",
+     "line": "1호선",
+     "distanceM": 200,
+     "center": {
+      "lat": 35.171798640731225,
+      "lng": 129.13596481899364
+     }
+    },
+    "facilityCounts": {
+     "cafe": 3
+    },
+    "facilityCountsAtLeast": {
+     "cafe": false
+    },
+    "facilities": [
+     {
+      "code": "cafe",
+      "name": "합성cafe0",
+      "distanceM": 300,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe1",
+      "distanceM": 301,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe2",
+      "distanceM": 302,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     }
+    ],
+    "score": {
+     "total": 0.6727,
+     "components": {
+      "station": 1.0,
+      "facilities": 0.4
+     }
+    },
+    "rank": 1,
+    "reason": "해운대구 합성2동은(는) 반영한 조건(역 거리, 선호 시설) 기준 점수 67점이에요. 가장 가까운 합성2동역(1호선)까지 직선 200m예요. 반경 1km 검색 결과 카페 3곳이 있어요. 전월세 실거래 자료(법정동↔행정동 연계 포함)가 아직 연결되지 않아 예산 적합도를 반영하지 못했어요.",
+    "sources": [
+     {
+      "title": "도시철도 역정보",
+      "provider": "부산교통공사",
+      "url": "https://www.data.go.kr/data/3077187/fileData.do",
+      "baseDate": null
+     },
+     {
+      "title": "지도·생활시설 위치",
+      "provider": "카카오(카카오맵 JavaScript API, 카카오 로컬 API)",
+      "url": "https://apis.map.kakao.com/",
+      "baseDate": null
+     },
+     {
+      "title": "합성 행정동",
+      "provider": "테스트",
+      "url": "https://example.org/dong",
+      "baseDate": null
+     }
+    ]
+   },
+   {
+    "id": "2600000000",
+    "name": "합성0동",
+    "district": "해운대구",
+    "center": {
+     "lat": 35.17,
+     "lng": 129.07
+    },
+    "rent": null,
+    "station": {
+     "name": "합성0동역",
+     "line": "1호선",
+     "distanceM": 3000,
+     "center": {
+      "lat": 35.1969796109684,
+      "lng": 129.07
+     }
+    },
+    "facilityCounts": {
+     "cafe": 3
+    },
+    "facilityCountsAtLeast": {
+     "cafe": false
+    },
+    "facilities": [
+     {
+      "code": "cafe",
+      "name": "합성cafe0",
+      "distanceM": 300,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe1",
+      "distanceM": 301,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe2",
+      "distanceM": 302,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     }
+    ],
+    "score": {
+     "total": 0.2182,
+     "components": {
+      "station": 0.0,
+      "facilities": 0.4
+     }
+    },
+    "rank": 2,
+    "reason": "해운대구 합성0동은(는) 반영한 조건(역 거리, 선호 시설) 기준 점수 22점이에요. 반경 1km 검색 결과 카페 3곳이 있어요. 가장 가까운 합성0동역(1호선)까지 직선 3.0km예요. 전월세 실거래 자료(법정동↔행정동 연계 포함)가 아직 연결되지 않아 예산 적합도를 반영하지 못했어요.",
+    "sources": [
+     {
+      "title": "도시철도 역정보",
+      "provider": "부산교통공사",
+      "url": "https://www.data.go.kr/data/3077187/fileData.do",
+      "baseDate": null
+     },
+     {
+      "title": "지도·생활시설 위치",
+      "provider": "카카오(카카오맵 JavaScript API, 카카오 로컬 API)",
+      "url": "https://apis.map.kakao.com/",
+      "baseDate": null
+     },
+     {
+      "title": "합성 행정동",
+      "provider": "테스트",
+      "url": "https://example.org/dong",
+      "baseDate": null
+     }
+    ]
+   },
+   {
+    "id": "2600000001",
+    "name": "합성1동",
+    "district": "해운대구",
+    "center": {
+     "lat": 35.17,
+     "lng": 129.1029824094968
+    },
+    "rent": null,
+    "station": {
+     "name": "합성1동역",
+     "line": "1호선",
+     "distanceM": 3000,
+     "center": {
+      "lat": 35.1969796109684,
+      "lng": 129.1029824094968
+     }
+    },
+    "facilityCounts": {
+     "cafe": 3
+    },
+    "facilityCountsAtLeast": {
+     "cafe": false
+    },
+    "facilities": [
+     {
+      "code": "cafe",
+      "name": "합성cafe0",
+      "distanceM": 300,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.1029824094968
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe1",
+      "distanceM": 301,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.1029824094968
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe2",
+      "distanceM": 302,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.1029824094968
+      }
+     }
+    ],
+    "score": {
+     "total": 0.2182,
+     "components": {
+      "station": 0.0,
+      "facilities": 0.4
+     }
+    },
+    "rank": 3,
+    "reason": "해운대구 합성1동은(는) 반영한 조건(역 거리, 선호 시설) 기준 점수 22점이에요. 반경 1km 검색 결과 카페 3곳이 있어요. 가장 가까운 합성1동역(1호선)까지 직선 3.0km예요. 전월세 실거래 자료(법정동↔행정동 연계 포함)가 아직 연결되지 않아 예산 적합도를 반영하지 못했어요.",
+    "sources": [
+     {
+      "title": "도시철도 역정보",
+      "provider": "부산교통공사",
+      "url": "https://www.data.go.kr/data/3077187/fileData.do",
+      "baseDate": null
+     },
+     {
+      "title": "지도·생활시설 위치",
+      "provider": "카카오(카카오맵 JavaScript API, 카카오 로컬 API)",
+      "url": "https://apis.map.kakao.com/",
+      "baseDate": null
+     },
+     {
+      "title": "합성 행정동",
+      "provider": "테스트",
+      "url": "https://example.org/dong",
+      "baseDate": null
+     }
+    ]
+   }
+  ],
+  "coverage": {
+   "complete": false,
+   "missing": [
+    "RENT_NOT_INTEGRATED"
+   ],
+   "approximate": false,
+   "componentsUsed": [
+    "facilities",
+    "station"
+   ],
+   "notes": [
+    "전월세 실거래 자료(법정동↔행정동 연계 포함)가 아직 연결되지 않아 예산 적합도를 반영하지 못했어요.",
+    "직장·학교 위치는 아직 추천 점수에 반영하지 않았어요."
+   ],
+   "excludedInsufficientRent": null,
+   "weights": {
+    "budget": 0.45,
+    "station": 0.25,
+    "facilities": 0.3
+   },
+   "policy": "provisional",
+   "distanceKind": "straight_line",
+   "facilityCountBasis": "kakao_search_results"
+  }
+ }
+}

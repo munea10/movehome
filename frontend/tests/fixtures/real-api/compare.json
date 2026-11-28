@@ -1,0 +1,232 @@
+{
+ "status": 200,
+ "body": {
+  "neighborhoods": [
+   {
+    "id": "2600000000",
+    "name": "합성0동",
+    "district": "해운대구",
+    "center": {
+     "lat": 35.17,
+     "lng": 129.07
+    },
+    "rent": {
+     "avgMonthly": 50,
+     "avgDeposit": 800,
+     "monthlySamples": 10,
+     "jeonseAvgDeposit": null,
+     "jeonseSamples": 0,
+     "period": "2025-12~2026-11"
+    },
+    "station": {
+     "name": "합성0동역",
+     "line": "1호선",
+     "distanceM": 3000,
+     "center": {
+      "lat": 35.1969796109684,
+      "lng": 129.07
+     }
+    },
+    "facilityCounts": {
+     "cafe": 15
+    },
+    "facilityCountsAtLeast": {
+     "cafe": true
+    },
+    "facilities": [
+     {
+      "code": "cafe",
+      "name": "합성cafe0",
+      "distanceM": 80,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe1",
+      "distanceM": 81,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe2",
+      "distanceM": 82,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe3",
+      "distanceM": 83,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe4",
+      "distanceM": 84,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.07
+      }
+     }
+    ],
+    "score": {
+     "total": 0.0,
+     "components": {}
+    },
+    "sources": [
+     {
+      "title": "아파트 전월세 실거래가 자료",
+      "provider": "국토교통부",
+      "url": "https://www.data.go.kr/data/15126474/openapi.do",
+      "baseDate": null
+     },
+     {
+      "title": "도시철도 역정보",
+      "provider": "부산교통공사",
+      "url": "https://www.data.go.kr/data/3077187/fileData.do",
+      "baseDate": null
+     },
+     {
+      "title": "지도·생활시설 위치",
+      "provider": "카카오(카카오맵 JavaScript API, 카카오 로컬 API)",
+      "url": "https://apis.map.kakao.com/",
+      "baseDate": null
+     },
+     {
+      "title": "합성 행정동",
+      "provider": "테스트",
+      "url": "https://example.org/dong",
+      "baseDate": null
+     }
+    ]
+   },
+   {
+    "id": "2600000002",
+    "name": "합성2동",
+    "district": "해운대구",
+    "center": {
+     "lat": 35.17,
+     "lng": 129.13596481899364
+    },
+    "rent": {
+     "avgMonthly": 55,
+     "avgDeposit": 900,
+     "monthlySamples": 10,
+     "jeonseAvgDeposit": null,
+     "jeonseSamples": 0,
+     "period": "2025-12~2026-11"
+    },
+    "station": {
+     "name": "합성2동역",
+     "line": "1호선",
+     "distanceM": 3000,
+     "center": {
+      "lat": 35.1969796109684,
+      "lng": 129.13596481899364
+     }
+    },
+    "facilityCounts": {
+     "cafe": 15
+    },
+    "facilityCountsAtLeast": {
+     "cafe": true
+    },
+    "facilities": [
+     {
+      "code": "cafe",
+      "name": "합성cafe0",
+      "distanceM": 80,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe1",
+      "distanceM": 81,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe2",
+      "distanceM": 82,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe3",
+      "distanceM": 83,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     },
+     {
+      "code": "cafe",
+      "name": "합성cafe4",
+      "distanceM": 84,
+      "center": {
+       "lat": 35.17,
+       "lng": 129.13596481899364
+      }
+     }
+    ],
+    "score": {
+     "total": 0.0,
+     "components": {}
+    },
+    "sources": [
+     {
+      "title": "아파트 전월세 실거래가 자료",
+      "provider": "국토교통부",
+      "url": "https://www.data.go.kr/data/15126474/openapi.do",
+      "baseDate": null
+     },
+     {
+      "title": "도시철도 역정보",
+      "provider": "부산교통공사",
+      "url": "https://www.data.go.kr/data/3077187/fileData.do",
+      "baseDate": null
+     },
+     {
+      "title": "지도·생활시설 위치",
+      "provider": "카카오(카카오맵 JavaScript API, 카카오 로컬 API)",
+      "url": "https://apis.map.kakao.com/",
+      "baseDate": null
+     },
+     {
+      "title": "합성 행정동",
+      "provider": "테스트",
+      "url": "https://example.org/dong",
+      "baseDate": null
+     }
+    ]
+   }
+  ],
+  "coverage": {
+   "missing": [],
+   "notes": [],
+   "facilitiesFromSession": true,
+   "distanceKind": "straight_line",
+   "facilityCountBasis": "kakao_search_results"
+  }
+ }
+}

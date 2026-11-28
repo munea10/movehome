@@ -32,6 +32,9 @@ backend/.local/
 chroma_db/
 pgdata/
 
+# 공공데이터 원천 파일(CSV·API 원본 응답). 크고 재배포 조건 확인 전이므로 올리지 않는다(data/.gitkeep은 유지).
+data/raw/
+
 # Logs
 logs/
 *.log

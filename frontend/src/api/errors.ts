@@ -12,6 +12,8 @@ export type ServerErrorCode =
   | 'FORBIDDEN'
   | 'CONFLICT'
   | 'NOT_IMPLEMENTED'
+  | 'DATA_UNAVAILABLE'
+  | 'GEOCODER_UNAVAILABLE'
 
 /** 프론트 전용 코드. 서버가 만들지 않으며 계약에 포함하지 않는다. */
 export type ClientErrorCode = 'NETWORK_ERROR' | 'CLIENT_TIMEOUT' | 'ABORTED' | 'INVALID_RESPONSE' | 'MOCK_UNAVAILABLE' | 'UNKNOWN'
@@ -36,7 +38,7 @@ export class ApiError extends Error {
 
 const SERVER_CODES: readonly ServerErrorCode[] = [
   'INVALID_INPUT', 'TIMEOUT', 'AI_UNAVAILABLE', 'NO_EVIDENCE', 'SESSION_EXPIRED', 'MAP_UNAVAILABLE',
-  'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT', 'NOT_IMPLEMENTED',
+  'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT', 'NOT_IMPLEMENTED', 'DATA_UNAVAILABLE', 'GEOCODER_UNAVAILABLE',
 ]
 
 export function toApiErrorCode(code: unknown): ServerErrorCode | 'UNKNOWN' {
@@ -56,6 +58,8 @@ const FALLBACK_MESSAGE: Record<ApiErrorCode, string> = {
   FORBIDDEN: '이 작업을 할 수 있는 권한이 없어요.',
   CONFLICT: '이미 진행 중인 작업이 있어요. 끝난 뒤 다시 시도해 주세요.',
   NOT_IMPLEMENTED: '아직 실제 서버에 연결되지 않은 기능이에요.',
+  DATA_UNAVAILABLE: '이 기능에 필요한 자료가 아직 준비되지 않았어요. 자료가 준비되면 이용할 수 있어요.',
+  GEOCODER_UNAVAILABLE: '지금은 주소를 위치로 바꿀 수 없어요. 도시철도역 이름이나 학교 이름으로 찾아 주세요.',
   NETWORK_ERROR: '네트워크 연결을 확인해 주세요.',
   ABORTED: '요청이 취소됐어요.',
   INVALID_RESPONSE: '응답 형식을 확인할 수 없어요. 잠시 후 다시 시도해 주세요.',
