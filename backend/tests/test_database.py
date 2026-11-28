@@ -18,6 +18,7 @@ from tests.conftest import make_settings
 EXPECTED_TABLES = {
     "schema_migrations", "data_sources", "districts", "admin_dongs", "benefits", "rent_transactions", "rent_stats",
     "subway_stations", "waste_disposal_rules", "schools", "documents", "admin_accounts", "collection_jobs", "answer_feedback",
+    "public_data_files",
 }
 # 세션성 개인정보를 담는 테이블·컬럼이 없어야 한다(NFR-003).
 FORBIDDEN_COLUMNS = {"work_location", "conditions", "query", "question", "answer_text", "image", "session_id", "ip_address", "user_agent"}
@@ -31,7 +32,7 @@ def tables(conn, schema):
 def test_migrations_apply_once_and_rerun_is_noop(pg_schema):
     schema, url = pg_schema
     with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
-        assert migrate(conn) == ["0001", "0002", "0003"]
+        assert migrate(conn) == ["0001", "0002", "0003", "0006", "0007", "0008"]
         assert migrate(conn) == []
         assert migrate(conn) == []
         assert tables(conn, schema) == EXPECTED_TABLES

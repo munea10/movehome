@@ -1,9 +1,11 @@
 """RDB Repository(COMP-13). 모든 SQL은 매개변수 바인딩(%s)만 쓰고 문자열로 값을 이어 붙이지 않는다(SQL Injection 방어).
 
-혜택(DATA-01)과 데이터 출처 저장소까지 구현했다. 전월세·역·학교·배출정보 조회 저장소는 기능별 실제 연동 단계에서 추가한다.
+혜택(DATA-01)·데이터 출처·도시철도역(DATA-03)·생활쓰레기 배출 규칙(DATA-04) 저장소를 구현했다. 전월세·학교는 기능별 단계에서 추가한다.
 """
+import math
+from collections import Counter
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime, time
 from uuid import UUID
 
 import psycopg
@@ -241,3 +243,410 @@ class AdminAccountRepository:
             "SELECT id, username, password_hash, is_active, failed_attempts, locked_until FROM admin_accounts WHERE username = %s",
             (username,),
         ).fetchone()
+
+
+# ── DATA-03 도시철도역 ────────────────────────────────────────────────────────────────────────
+
+class InvalidCoordinate(ValueError):
+    """위도·경도가 숫자가 아니거나 범위를 벗어남"""
+
+
+@dataclass(frozen=True)
+class StationRow:
+    """적재할 도시철도역 1건(DATA-03). 확인하지 못한 값은 None."""
+    id: str
+    name: str
+    line: str
+    operator: str
+    operator_name: str
+    line_code: str
+    scope: str
+    station_no: str
+    std_station_no: str | None
+    name_en: str | None
+    address: str | None
+    phone: str | None
+    district_code: str | None
+    lat: float | None
+    lng: float | None
+    coord_status: str
+    coord_match: str | None
+    coord_source_id: str | None
+    coord_base_date: date | None
+    base_date: date | None
+    source_id: str
+    source_issue: str | None
+    transfer_lines: list[str]
+    transfer_group: str | None
+
+
+_STATION_COLS = tuple(StationRow.__dataclass_fields__)
+EARTH_RADIUS_M = 6_371_008.8  # 평균 지구 반지름(IUGG)
+
+
+def straight_distance_m(lat1: float, lng1: float, lat2: float, lng2: float) -> float:
+    """Haversine 대권 직선거리(m). 도보 거리·이동 시간이 아니다."""
+    p1, p2 = math.radians(lat1), math.radians(lat2)
+    a = math.sin((p2 - p1) / 2) ** 2 + math.cos(p1) * math.cos(p2) * math.sin(math.radians(lng2 - lng1) / 2) ** 2
+    return 2 * EARTH_RADIUS_M * math.asin(min(1.0, math.sqrt(a)))
+
+
+def check_coordinate(lat: object, lng: object) -> tuple[float, float]:
+    if isinstance(lat, bool) or isinstance(lng, bool) or not isinstance(lat, (int, float)) or not isinstance(lng, (int, float)):
+        raise InvalidCoordinate("coordinate must be a number")
+    lat, lng = float(lat), float(lng)
+    if not (math.isfinite(lat) and math.isfinite(lng)) or not (-90 <= lat <= 90) or not (-180 <= lng <= 180):
+        raise InvalidCoordinate("coordinate out of range")
+    return lat, lng
+
+
+class StationRepository:
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def count_by_source(self, source_ids: tuple[str, ...]) -> int:
+        return self.conn.execute(
+            "SELECT count(*) AS n FROM subway_stations WHERE source_id = ANY(%s)", (list(source_ids),)
+        ).fetchone()["n"]
+
+    def replace_all(self, source_ids: tuple[str, ...], rows: list[StationRow]) -> dict[str, int]:
+        """역을 추가·갱신한다(트랜잭션 안에서 호출). 같은 내용이면 갱신 시각을 바꾸지 않는다.
+
+        삭제는 하지 않는다: 원천 파일에 행이 없다는 사실만으로는 역 폐쇄를 확정할 수 없다(공식 폐쇄 근거를 확인한 별도 삭제
+        절차는 미구현). 저장된 역 ID가 새 파일에 없거나, 좌표가 확인된 역이 미확인으로 바뀌면 StationsNotExplained를 던져
+        아무것도 바꾸지 않는다. 기존 행은 FOR UPDATE로 잠가 검증과 반영 사이에 바뀌지 않게 한다.
+        """
+        existing = {
+            r["id"]: r["coord_status"]
+            for r in self.conn.execute(
+                "SELECT id, coord_status FROM subway_stations WHERE source_id = ANY(%s) FOR UPDATE", (list(source_ids),)
+            ).fetchall()
+        }
+        new = {r.id: r for r in rows}
+        missing = sorted(set(existing) - set(new))
+        downgraded = sorted(i for i, status in existing.items() if status == "verified" and i in new and new[i].coord_status != "verified")
+        if missing or downgraded:
+            raise StationsNotExplained(missing, downgraded)
+        deleted = 0
+        cols = ", ".join(_STATION_COLS)
+        values = ", ".join(f"%({c})s" for c in _STATION_COLS)
+        data_cols = [c for c in _STATION_COLS if c != "id"]
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in data_cols)
+        old = ", ".join(f"s.{c}" for c in data_cols)
+        new = ", ".join(f"EXCLUDED.{c}" for c in data_cols)
+        counts: Counter = Counter()
+        for row in rows:
+            found = self.conn.execute(
+                f"""INSERT INTO subway_stations AS s ({cols}) VALUES ({values})
+                    ON CONFLICT (id) DO UPDATE SET {updates}, collected_at = now(),
+                        updated_at = CASE WHEN ({old}) IS DISTINCT FROM ({new}) THEN now() ELSE s.updated_at END
+                    WHERE s.source_id = ANY(%(_sources)s)
+                    RETURNING (xmax = 0) AS inserted, (updated_at = now()) AS changed""",
+                {**vars(row), "_sources": list(source_ids)},
+            ).fetchone()
+            if found is None:
+                raise StationIdConflict(row.id)
+            counts["inserted" if found["inserted"] else "updated" if found["changed"] else "unchanged"] += 1
+        return {"inserted": counts["inserted"], "updated": counts["updated"], "unchanged": counts["unchanged"], "deleted": deleted}
+
+    def list_all(self, scopes: tuple[str, ...] = ("core", "adjacent", "extended")) -> list[dict]:
+        return self.conn.execute(
+            "SELECT * FROM subway_stations WHERE scope = ANY(%s) ORDER BY scope, line_code, id", (list(scopes),)
+        ).fetchall()
+
+    def find_by_name(self, name: str) -> list[dict]:
+        """역명(끝의 '역' 유무 무시)이 같은 역 전체. 노선이 다르면 별도 행이다."""
+        return self.conn.execute(
+            "SELECT * FROM subway_stations WHERE regexp_replace(name, '역$', '') = regexp_replace(%s, '역$', '') ORDER BY scope, line_code, id",
+            (name,),
+        ).fetchall()
+
+    def summary(self) -> list[dict]:
+        return self.conn.execute(
+            """SELECT scope, operator, line, line_code, count(*) AS stations, count(lat) AS with_coord,
+                      count(*) FILTER (WHERE transfer_group IS NOT NULL) AS in_transfer_group
+               FROM subway_stations GROUP BY scope, operator, line, line_code ORDER BY scope, line_code"""
+        ).fetchall()
+
+    def nearest(self, lat: object, lng: object, *, limit: int = 3, scopes: tuple[str, ...] = ("core", "adjacent"),
+                group_transfers: bool = True, max_distance_m: float | None = None) -> list[dict]:
+        """좌표에서 직선거리가 가까운 역. distance_m은 Haversine 직선거리(m, 정수 반올림)이며 도보 거리·이동 시간이 아니다.
+
+        좌표를 확인하지 못한 역은 제외한다. 같은 거리면 역 ID 순(실행마다 같은 순서).
+        group_transfers면 같은 환승역 묶음은 가장 가까운 노선 1건만 남기고 lines에 묶음의 노선을 모두 담는다.
+        """
+        lat, lng = check_coordinate(lat, lng)
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 50:
+            raise ValueError("limit must be 1..50")
+        rows = self.conn.execute(
+            """SELECT id, name, line, line_code, operator, operator_name, scope, station_no, address, district_code, lat, lng,
+                      transfer_group, coord_base_date, source_id
+               FROM subway_stations WHERE scope = ANY(%s) AND coord_status = 'verified' AND lat IS NOT NULL""",
+            (list(scopes),),
+        ).fetchall()
+        measured = sorted(
+            ({**r, "distance_exact_m": straight_distance_m(lat, lng, r["lat"], r["lng"])} for r in rows),
+            key=lambda r: (r["distance_exact_m"], r["id"]),
+        )
+        if max_distance_m is not None:
+            measured = [r for r in measured if r["distance_exact_m"] <= max_distance_m]
+        result: list[dict] = []
+        groups: dict[str, dict] = {}
+        for r in measured:
+            group = r["transfer_group"] if group_transfers else None
+            if group and group in groups:
+                groups[group]["lines"].append(r["line"])
+                continue
+            item = {**r, "distance_m": round(r["distance_exact_m"]), "distance_kind": "straight_line", "lines": [r["line"]]}
+            if group:
+                groups[group] = item
+            result.append(item)
+        return result[:limit]
+
+
+class StationIdConflict(Exception):
+    """같은 역 ID를 다른 출처가 쓰고 있음"""
+
+
+class StationsNotExplained(Exception):
+    """저장된 역이 새 파일에 없거나(missing) 좌표 확인 상태가 나빠짐(downgraded)"""
+
+    def __init__(self, missing: list[str], downgraded: list[str]):
+        super().__init__("stations not explained by new source")
+        self.missing, self.downgraded = missing, downgraded
+
+
+class PublicFileRepository:
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def record(self, meta, job_id, *, row_count: int, encoding: str | None, stats: dict | None) -> int:
+        return self.conn.execute(
+            """INSERT INTO public_data_files (source_id, job_id, download_url, file_name, sha256, size_bytes, encoding, source_base_date,
+                   downloaded_at, row_count, stats)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id""",
+            (meta.source_id, job_id, meta.download_url, meta.file_name, meta.sha256, meta.size_bytes, encoding, meta.source_base_date,
+             meta.downloaded_at, row_count, None if stats is None else Jsonb(stats)),
+        ).fetchone()["id"]
+
+    def latest(self, source_id: str) -> dict | None:
+        return self.conn.execute(
+            "SELECT * FROM public_data_files WHERE source_id = %s ORDER BY recorded_at DESC, id DESC LIMIT 1", (source_id,)
+        ).fetchone()
+
+
+# ── DATA-04 생활쓰레기 배출 규칙 ───────────────────────────────────────────────────────────────
+
+@dataclass(frozen=True)
+class WasteRuleRow:
+    """적재할 배출 규칙 1건(관리구역 1곳 × 배출 종류 1개). 원문 값은 그대로, 해석 값(days·시각)은 확실할 때만."""
+    zone_key: str
+    district_code: str
+    sido_name: str
+    sigungu_name: str
+    management_area: str
+    target_area: str | None
+    place_type: str | None
+    place: str | None
+    waste_type: str
+    method: str | None
+    days: list[str]
+    days_raw: str | None
+    days_parsed: bool
+    start_time: time | None
+    end_time: time | None
+    start_time_raw: str | None
+    end_time_raw: str | None
+    uncollected_days: str | None
+    department: str | None
+    department_phone: str | None
+    provider_code: str | None
+    provider_name: str | None
+    base_date: date | None
+    source_id: str
+    source_record_id: str | None = None  # 원천 관리번호(0007)
+    source_modified_at: datetime | None = None  # 원천 최종수정시점(0007)
+
+
+_WASTE_COLS = tuple(WasteRuleRow.__dataclass_fields__)
+# 관리구역(원천 1행) 단위 항목. 배출 종류별 항목(방법·요일·시각·장소)은 제외.
+_ZONE_COLS = ("zone_key", "sido_name", "sigungu_name", "management_area", "target_area", "place_type", "uncollected_days", "department",
+              "department_phone", "provider_code", "provider_name", "base_date", "source_modified_at")
+WASTE_TYPES = ("general", "food", "recyclable", "temporary_bulk")
+
+
+class WasteRecordConflict(Exception):
+    """원천 관리번호가 다른 관리구역과 겹침"""
+
+
+class WasteDeleteMismatch(Exception):
+    """D(삭제) 관리번호의 저장 규칙이 다른 구·군에 있음"""
+
+
+class WasteRulesNotExplained(Exception):
+    """저장된 규칙이 새 전체 스냅샷에 없고 D로도 설명되지 않음"""
+
+    def __init__(self, rules: int, districts: int):
+        super().__init__("stored rules missing from snapshot")
+        self.rules, self.districts = rules, districts
+
+
+class WasteRuleRepository:
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def count(self, source_id: str) -> int:
+        return self.conn.execute("SELECT count(*) AS n FROM waste_disposal_rules WHERE source_id = %s", (source_id,)).fetchone()["n"]
+
+    def replace_all(self, source_id: str, rows: list[WasteRuleRow], *, mode: str = "snapshot",
+                    deleted_ids: list[tuple[str, str]] | tuple = ()) -> dict[str, int]:
+        """규칙 반영(트랜잭션 안에서 호출). 삭제 정책은 두 방식 모두 같다.
+
+        - 파일에 행이 없다는 사실만으로는 지우지 않는다. 삭제는 원천이 D로 표시한 관리번호뿐이며, 저장된 그 관리번호 규칙의
+          구·군이 D 행의 구·군과 같아야 한다(다르면 WasteDeleteMismatch로 전체 실패).
+        - snapshot: 저장된 규칙(관리번호 또는 관리구역 × 배출 종류)이 파일에 없고 D로도 설명되지 않으면 WasteRulesNotExplained로
+          전체 거부한다(구·군·관리구역·종류 누락 모두).
+        - incremental: 파일에 없는 규칙과 비어 있는 종류는 그대로 둔다(제공처의 증분 의미 확인 전, 운영 미사용).
+        - 같은 관리번호의 관리구역 문구가 바뀌면(같은 구·군) 그 행을 새 관리구역으로 옮긴다. 구·군이 다르면 충돌.
+        - 저장된 행을 FOR UPDATE로 잠근 뒤 검증·반영하므로 그 사이에 다른 트랜잭션이 바꾸지 못한다.
+        """
+        if mode not in ("snapshot", "incremental"):
+            raise ValueError("mode must be snapshot or incremental")
+        existing = self.conn.execute(
+            """SELECT id, zone_key, waste_type, source_record_id, district_code FROM waste_disposal_rules
+               WHERE source_id = %s ORDER BY id FOR UPDATE""",
+            (source_id,),
+        ).fetchall()
+
+        def ident(record_id, zone_key, waste_type):
+            return (f"rid:{record_id}" if record_id else f"zone:{zone_key}", waste_type)
+
+        delete_rids = dict(deleted_ids)
+        for row in existing:
+            rid = row["source_record_id"]
+            if rid in delete_rids and row["district_code"] != delete_rids[rid]:
+                raise WasteDeleteMismatch(rid)
+        to_delete = [r["id"] for r in existing if r["source_record_id"] in delete_rids]
+        new_idents = {ident(r.source_record_id, r.zone_key, r.waste_type) for r in rows}
+        if mode == "snapshot":
+            unexplained = [r for r in existing if r["source_record_id"] not in delete_rids
+                           and ident(r["source_record_id"], r["zone_key"], r["waste_type"]) not in new_idents]
+            if unexplained:
+                raise WasteRulesNotExplained(len(unexplained), len({r["district_code"] for r in unexplained}))
+        deleted = 0
+        if to_delete:
+            deleted = self.conn.execute("DELETE FROM waste_disposal_rules WHERE id = ANY(%s)", (to_delete,)).rowcount
+        by_ident = {ident(r["source_record_id"], r["zone_key"], r["waste_type"]): r for r in existing if r["id"] not in set(to_delete)}
+        by_zone = {(r["zone_key"], r["waste_type"]): r for r in existing if r["id"] not in set(to_delete)}
+        for row in rows:
+            holder = by_zone.get((row.zone_key, row.waste_type))
+            if holder is not None and (holder["source_record_id"] or row.source_record_id) and \
+                    holder["source_record_id"] != row.source_record_id:
+                raise WasteRecordConflict("zone already belongs to another source record")
+        # 같은 관리번호의 관리구역 문구가 바뀌면 그 관리번호의 저장 행(파일에 없는 종류 포함)을 모두 새 관리구역으로 옮긴다.
+        # 관리구역 단위 항목도 새 행으로 맞춘다(증분에서 파일에 없는 종류의 행이 옛 관리구역 문구로 남지 않게).
+        new_zone = {r.source_record_id: r for r in rows if r.source_record_id}
+        for old in by_ident.values():
+            target = new_zone.get(old["source_record_id"])
+            if target is None:
+                continue
+            if old["district_code"] != target.district_code:
+                raise WasteRecordConflict("source record moved to another district")
+            sets = ", ".join(f"{c} = %({c})s" for c in _ZONE_COLS)
+            changed = f"({', '.join(_ZONE_COLS)}) IS DISTINCT FROM ({', '.join(f'%({c})s' for c in _ZONE_COLS)})"
+            self.conn.execute(
+                f"UPDATE waste_disposal_rules SET {sets}, updated_at = CASE WHEN {changed} THEN now() ELSE updated_at END WHERE id = %(_id)s",
+                {**{c: getattr(target, c) for c in _ZONE_COLS}, "_id": old["id"]},
+            )
+        cols = ", ".join(_WASTE_COLS)
+        values = ", ".join(f"%({c})s" for c in _WASTE_COLS)
+        data_cols = [c for c in _WASTE_COLS if c not in ("zone_key", "waste_type")]
+        updates = ", ".join(f"{c} = EXCLUDED.{c}" for c in data_cols)
+        old_cols = ", ".join(f"w.{c}" for c in data_cols)
+        new_cols = ", ".join(f"EXCLUDED.{c}" for c in data_cols)
+        counts: Counter = Counter()
+        for row in rows:
+            try:
+                with self.conn.transaction():
+                    found = self.conn.execute(
+                        f"""INSERT INTO waste_disposal_rules AS w ({cols}) VALUES ({values})
+                            ON CONFLICT (zone_key, waste_type) WHERE zone_key IS NOT NULL DO UPDATE SET {updates}, collected_at = now(),
+                                updated_at = CASE WHEN ({old_cols}) IS DISTINCT FROM ({new_cols}) THEN now() ELSE w.updated_at END
+                            RETURNING (xmax = 0) AS inserted, (updated_at = now()) AS changed""",
+                        vars(row),
+                    ).fetchone()
+            except pg_errors.UniqueViolation as exc:  # 관리번호 유일 인덱스(0008)
+                raise WasteRecordConflict("source record id used by another zone") from exc
+            counts["inserted" if found["inserted"] else "updated" if found["changed"] else "unchanged"] += 1
+        return {"inserted": counts["inserted"], "updated": counts["updated"], "unchanged": counts["unchanged"], "deleted": deleted}
+
+    def stored_base_date(self, source_id: str) -> date | None:
+        """현재 저장된 유효 규칙 전체의 최신 데이터기준일(관리구역별 원래 기준일은 각 행에 그대로)."""
+        return self.conn.execute("SELECT max(base_date) AS d FROM waste_disposal_rules WHERE source_id = %s", (source_id,)).fetchone()["d"]
+
+    def coverage(self, source_id: str = "DATA-04") -> list[dict]:
+        """부산 16개 구·군 전체(자료 없는 구·군은 0건)의 관리구역 수·규칙 수·최근 기준일."""
+        return self.conn.execute(
+            """SELECT d.code, d.name, count(DISTINCT w.zone_key) AS zones, count(w.id) AS rules, max(w.base_date) AS base_date
+               FROM districts d LEFT JOIN waste_disposal_rules w ON w.district_code = d.code AND w.source_id = %s
+               GROUP BY d.code, d.name ORDER BY d.code""",
+            (source_id,),
+        ).fetchall()
+
+    def for_district(self, district: str, waste_type: str | None = None, area: str | None = None) -> dict:
+        """구·군(이름 또는 코드)의 배출 규칙을 관리구역별로. 자료가 없으면 available=False·zones=[](다른 지역 규칙으로 대신하지 않음).
+
+        - 관리구역의 place는 원천 '배출장소'(일반·음식물·재활용 공통), 각 규칙의 place는 그 유형의 원천 배출장소다
+          (일시적 다량폐기물은 '일시적다량폐기물배출장소', 비어 있으면 null). waste_type을 줘도 관리구역 값은 같다.
+        - area를 주면 app.waste_areas.classify로 적용 여부를 판정한다. applies·uncertain만 zones에(match 표시),
+          원천이 제외로 표시한 관리구역은 excludedZones에만 둔다. 부분 문자열 일치는 쓰지 않는다.
+        """
+        from app.waste_areas import classify
+
+        found = self.conn.execute("SELECT code, name FROM districts WHERE code = %s OR name = %s", (district, district)).fetchone()
+        if found is None:
+            raise ValueError("unknown district")
+        if waste_type is not None and waste_type not in WASTE_TYPES:
+            raise ValueError("unknown waste type")
+        rows = self.conn.execute(
+            """SELECT w.*, s.name AS source_name, s.url AS source_url
+               FROM waste_disposal_rules w JOIN data_sources s ON s.id = w.source_id
+               WHERE w.district_code = %(code)s
+               ORDER BY w.management_area, w.target_area NULLS FIRST, w.place_type NULLS FIRST, w.zone_key,
+                        array_position(ARRAY['general', 'food', 'recyclable', 'temporary_bulk', 'bulky'], w.waste_type)""",
+            {"code": found["code"]},
+        ).fetchall()
+        zones: dict[str, dict] = {}
+        for r in rows:
+            zone = zones.setdefault(r["zone_key"], {
+                "managementArea": r["management_area"], "targetArea": r["target_area"], "placeType": r["place_type"],
+                "place": None, "uncollectedDays": r["uncollected_days"], "department": r["department"],
+                "departmentPhone": r["department_phone"], "baseDate": r["base_date"], "sourceRecordId": r["source_record_id"],
+                "match": None, "matchReason": None, "rules": [],
+            })
+            if r["waste_type"] != "temporary_bulk" and zone["place"] is None:
+                zone["place"] = r["place"]
+            zone["rules"].append({
+                "wasteType": r["waste_type"], "method": r["method"], "place": r["place"], "days": r["days"], "daysRaw": r["days_raw"],
+                "daysParsed": r["days_parsed"], "startTime": r["start_time"], "endTime": r["end_time"],
+                "startTimeRaw": r["start_time_raw"], "endTimeRaw": r["end_time_raw"], "sourceRecordId": r["source_record_id"],
+            })
+        result, excluded = [], []
+        for zone in zones.values():
+            if area is not None:
+                zone["match"], zone["matchReason"] = classify(area, zone["managementArea"], zone["targetArea"], found["name"])
+                if zone["match"] is None:
+                    continue
+                if zone["match"] == "excluded":
+                    excluded.append({"managementArea": zone["managementArea"], "placeType": zone["placeType"],
+                                     "targetArea": zone["targetArea"], "reason": zone["matchReason"]})
+                    continue
+            if waste_type is not None:
+                zone["rules"] = [rule for rule in zone["rules"] if rule["wasteType"] == waste_type]
+                if not zone["rules"]:
+                    continue
+            result.append(zone)
+        return {
+            "districtCode": found["code"], "district": found["name"], "available": bool(rows), "zones": result,
+            "excludedZones": excluded, "source": {"name": rows[0]["source_name"], "url": rows[0]["source_url"]} if rows else None,
+        }

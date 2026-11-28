@@ -12,7 +12,10 @@ from app.schemas import DataSourceListResponse
 router = APIRouter(tags=["data-sources"])
 
 # 출처 ID → 수집 작업 종류(collection_jobs.dataset). DATA-06(카카오)은 수집·저장하지 않는다.
-DATASETS = {"DATA-01": "benefits", "DATA-02": "rent", "DATA-03": "stations", "DATA-04": "waste", "DATA-05": "schools", "DATA-07": "documents"}
+DATASETS = {
+    "DATA-01": "benefits", "DATA-02": "rent", "DATA-03": "stations", "DATA-03-STD": "stations", "DATA-04": "waste", "DATA-05": "schools",
+    "DATA-07": "documents",
+}
 
 
 def _cycle(row: dict, job: dict | None) -> str:
