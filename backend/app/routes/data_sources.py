@@ -21,7 +21,10 @@ STATUS_LABEL = {
     "collected": "실제 데이터", "not_collected": "미수집", "internal_only": "내부 검증용(사용자 미공개)", "disabled": "운영 비활성화",
     "license_pending": "이용 승인 대기", "check_needed": "이용 조건 확인 필요",
 }
-DATASETS = {"DATA-01": "benefits", "DATA-02": "rent", "DATA-03": "stations", "DATA-04": "waste", "DATA-05": "schools", "DATA-07": "documents", "SUPP-01": "documents"}
+DATASETS = {
+    "DATA-01": "benefits", "DATA-02": "rent", "DATA-03": "stations", "DATA-03-STD": "stations", "DATA-04": "waste", "DATA-05": "schools",
+    "DATA-07": "documents", "SUPP-01": "documents",
+}
 
 
 def _cycle(row: dict, job: dict | None) -> str:

@@ -6,6 +6,11 @@ python -m app.cli collect documents                # DATA-07 정착 안내 문�
 python -m app.cli index documents [--force]        # 문서를 새 컬렉션에 색인하고 확인되면 검색 대상으로 전환
 python -m app.cli index benefits                   # DATA-01 혜택 원문을 새 혜택 전용 컬렉션에 색인(자동 전환 없음, DB 읽기 전용)
 python -m app.cli collect benefits [--dry-run]     # DATA-01 수집(반복 실행 가능). --dry-run은 DB에 쓰지 않고 건수만 보여 준다.
+python -m app.cli fetch stations                   # DATA-03 공식 파일 2개 내려받기(data/raw/stations/<시각>/, DB 변경 없음)
+python -m app.cli collect stations [--source-dir DIR] [--dry-run]
+python -m app.cli collect waste --file CSV --downloaded-at ISO시각 [--base-date YYYY-MM-DD] [--dry-run]   # DATA-04(수동 다운로드 파일)
+python -m app.cli query stations-nearest --lat 35.15 --lng 129.06 [--limit 3] [--include-extended]
+python -m app.cli query waste-coverage | waste-rules --district 해운대구 [--type food] [--area 우동]
 """
 import argparse
 import getpass
@@ -115,6 +120,200 @@ def collect_benefits(dry_run: bool) -> int:
         return 1
     print(f"수집 완료(수집일 {result.job['base_date']})")
     _print_extracted(result.extracted, result.stats)
+    return 0
+
+
+# ── DATA-03·04 공개 파일 수집 ────────────────────────────────────────────────────────────────
+
+FILE_FAILURE_HELP = {
+    "SOURCE_ACCESS_DENIED": "공식 다운로드 주소가 접근을 막았습니다(우회하지 않음). 공식 화면에서 직접 내려받아 --file로 넣어 주세요. ",
+    "SOURCE_NOT_DIRECT": "포털에 직접 파일이 없고 제공기관 사이트에서만 받을 수 있습니다. ",
+    "SOURCE_UNAVAILABLE": "원천 서버에 연결하지 못했습니다. ",
+    "SOURCE_ENCODING": "UTF-8·CP949가 아닌 파일입니다. ",
+    "SOURCE_FORMAT": "필수 헤더가 없거나 파일 형식이 다릅니다. ",
+    "SOURCE_INVALID": "필수 항목 오류·불일치 행이 있습니다(허용 오차 없음). ",
+    "SOURCE_PARTIAL": "열이 빠지거나 남는 손상 행이 있습니다. ",
+    "REGION_CODE_MISMATCH": "개방자치단체코드와 시군구명이 맞지 않는 행이 있습니다. ",
+    "RECORD_ID_CONFLICT": "같은 관리번호가 다른 관리구역에 쓰였거나 관리번호가 충돌합니다. ",
+    "SOURCE_NO_BUSAN": "부산광역시 행이 없습니다. ",
+    "COORD_LINK_LOW": "역 좌표를 연결한 비율이 기준보다 낮습니다(표준데이터 형식 변경 의심). ",
+    "SUSPICIOUS_DROP": "새 결과가 기존 건수의 절반보다 적어 반영하지 않았습니다. ",
+    "SOURCE_MISSING_EXISTING": "저장된 역·규칙 중 새 파일에 없는 항목이 있습니다(누락만으로 삭제하지 않음). 공식 폐지 근거를 확인해 주세요. ",
+    "DELETE_REGION_MISMATCH": "삭제(D) 관리번호의 저장 규칙이 다른 구·군에 있습니다. ",
+    "SOURCE_CHANGED": "보관한 원천 파일의 해시가 기록과 다릅니다. ",
+    "ALREADY_RUNNING": "같은 수집이 이미 실행 중입니다. ",
+}
+
+
+def _connect(settings, autocommit: bool = True) -> psycopg.Connection:
+    return psycopg.connect(
+        settings.database_url.get_secret_value(), autocommit=autocommit, row_factory=dict_row, connect_timeout=settings.db_connect_timeout_s,
+    )
+
+
+def _print_stats(stats: dict) -> None:
+    for key in sorted(stats):
+        print(f"  {key}: {stats[key]}")
+
+
+def _print_files(files) -> None:
+    for meta in files:
+        print(f"- {meta.source_id} {meta.file_name}")
+        print(f"  다운로드 URL: {meta.download_url}")
+        print(f"  SHA-256: {meta.sha256} · 크기 {meta.size_bytes:,} B · 원천 기준일 {meta.source_base_date} · 받은 시각 {meta.downloaded_at.isoformat()}")
+
+
+def fetch_stations() -> int:
+    from app.collectors import public_files, stations
+
+    try:
+        btc = public_files.download_portal_file(stations.SOURCE_ID, *stations.BTC_PORTAL)
+        std = public_files.download_url(stations.STD_SOURCE_ID, stations.STD_URL, referer=stations.STD_REFERER)
+    except CollectError as exc:
+        print(f"내려받기 실패: {exc.code}. {FILE_FAILURE_HELP.get(exc.code, '')}", file=sys.stderr)
+        return 1
+    target = public_files.save(stations.DATASET, [btc, std])
+    print(f"원천 파일 저장: {target}")
+    _print_files([btc[0], std[0]])
+    return 0
+
+
+def _collect_files(run) -> int:
+    settings = get_settings()
+    configure_logging(settings.log_level)
+    if settings.database_url is None:
+        print("DATABASE_URL이 설정되지 않았습니다.", file=sys.stderr)
+        return 2
+    try:
+        with _connect(settings) as conn:
+            return run(conn)
+    except CollectError as exc:
+        counts = f" ({', '.join(f'{k}={v}' for k, v in sorted(exc.stats.items()))})" if exc.stats else ""
+        print(f"수집 실패: {exc.code}{counts}. {FILE_FAILURE_HELP.get(exc.code, '')}기존 데이터는 바꾸지 않았습니다.", file=sys.stderr)
+        return 1
+    except psycopg.Error as exc:
+        print(f"DB 오류({type(exc).__name__})로 수집하지 못했습니다. DB 실행 상태와 마이그레이션 적용 여부를 확인해 주세요.", file=sys.stderr)
+        return 1
+
+
+def collect_stations(source_dir: str | None, dry_run: bool) -> int:
+    from pathlib import Path
+
+    from app.collectors import public_files, stations
+
+    directory = Path(source_dir) if source_dir else public_files.latest_dir(stations.DATASET)
+    if directory is None:
+        print("보관한 원천 파일이 없습니다. 먼저 `python -m app.cli fetch stations`를 실행해 주세요.", file=sys.stderr)
+        return 2
+    try:
+        files = {meta.source_id: (meta, content) for meta, content in public_files.load_manifest(directory)}
+        btc, std = files[stations.SOURCE_ID], files[stations.STD_SOURCE_ID]
+    except (CollectError, KeyError) as exc:
+        print(f"원천 파일 기록을 읽지 못했습니다({getattr(exc, 'code', 'MANIFEST_INVALID')}).", file=sys.stderr)
+        return 1
+    print(f"원천 파일: {directory}")
+    _print_files([btc[0], std[0]])
+
+    def run(conn) -> int:
+        if dry_run:
+            codes = {r["name"]: r["code"] for r in conn.execute("SELECT code, name FROM districts").fetchall()}
+            extracted = stations.extract(btc, std, codes)
+            print("수집 확인(저장하지 않음)")
+            stats = extracted.stats
+        else:
+            result = stations.collect(conn, btc, std)
+            extracted, stats = result.extracted, result.stats
+            print(f"수집 완료(원천 기준일 {result.job['base_date']})")
+        _print_stats(stats)
+        for issue in extracted.issues:
+            print(f"  [원천 확인] {issue}")
+        return 0
+
+    return _collect_files(run)
+
+
+def collect_waste(file: str, downloaded_at: str, download_url: str, base_date: str | None, dry_run: bool, mode: str = "snapshot") -> int:
+    from datetime import date as _date
+    from pathlib import Path
+
+    from app.collectors import public_files, waste
+
+    try:
+        when = datetime.fromisoformat(downloaded_at)
+        if when.tzinfo is None:
+            raise ValueError
+        base = _date.fromisoformat(base_date) if base_date else None
+        meta, content = public_files.describe_local(Path(file), waste.SOURCE_ID, download_url, when, base)
+    except ValueError:
+        print("--downloaded-at은 시간대를 포함한 ISO 시각(예: 2026-11-28T10:00:00+09:00), --base-date는 YYYY-MM-DD여야 합니다.", file=sys.stderr)
+        return 2
+    except OSError:
+        print("원천 파일을 읽지 못했습니다.", file=sys.stderr)
+        return 2
+    except CollectError as exc:
+        print(f"원천 파일 오류: {exc.code}", file=sys.stderr)
+        return 1
+    _print_files([meta])
+    try:
+        missing = public_files.missing_headers(content, waste.REQUIRED)
+    except CollectError:
+        missing = []
+    if missing:
+        print(f"  필수 헤더 없음: {', '.join(missing)}", file=sys.stderr)
+
+    def run(conn) -> int:
+        if dry_run:
+            codes = {r["name"]: r["code"] for r in conn.execute("SELECT code, name FROM districts").fetchall()}
+            extracted = waste.extract(content, codes)
+            print("수집 확인(저장하지 않음)")
+            stats = extracted.stats
+        else:
+            result = waste.collect(conn, (meta, content), mode=mode)
+            extracted, stats = result.extracted, result.stats
+            print(f"수집 완료(기준일 {result.job['base_date']})")
+        _print_stats(stats)
+        print("  구·군별 관리구역: " + ", ".join(f"{d}({n})" for d, n in sorted(extracted.by_district.items())))
+        print("  자료 없는 구·군: " + (", ".join(extracted.missing_districts) or "없음"))
+        return 0
+
+    return _collect_files(run)
+
+
+def query(kind: str, args) -> int:
+    from app.repositories import InvalidCoordinate, StationRepository, WasteRuleRepository
+
+    settings = get_settings()
+    if settings.database_url is None:
+        print("DATABASE_URL이 설정되지 않았습니다.", file=sys.stderr)
+        return 2
+    try:
+        with _connect(settings) as conn:
+            if kind == "stations-summary":
+                for r in StationRepository(conn).summary():
+                    print(f"{r['scope']:9} {r['operator']:6} {r['line']:10} 역 {r['stations']:3} · 좌표 {r['with_coord']:3} · 환승 묶음 {r['in_transfer_group']}")
+            elif kind == "stations-nearest":
+                scopes = ("core", "adjacent", "extended") if args.include_extended else ("core", "adjacent")
+                for r in StationRepository(conn).nearest(args.lat, args.lng, limit=args.limit, scopes=scopes, group_transfers=not args.no_group):
+                    print(f"{r['distance_m']:>6} m(직선거리)  {r['name']} [{'·'.join(r['lines'])}] {r['operator_name']} ({r['id']})")
+            elif kind == "waste-coverage":
+                for r in WasteRuleRepository(conn).coverage():
+                    print(f"{r['name']:5} 관리구역 {r['zones']:3} · 규칙 {r['rules']:4} · 기준일 {r['base_date'] or '-'}")
+            elif kind == "waste-rules":
+                result = WasteRuleRepository(conn).for_district(args.district, args.type, args.area)
+                if not result["available"]:
+                    print(f"{result['district']}: 수집된 배출 규칙 없음(다른 지역 규칙으로 대신하지 않음)")
+                for zone in result["zones"][: args.limit]:
+                    print(f"■ {zone['managementArea']} / {zone['targetArea'] or '-'} / {zone['placeType'] or '-'} {zone['place'] or ''}")
+                    for rule in zone["rules"]:
+                        print(f"   {rule['wasteType']}: 요일 원문={rule['daysRaw']!r} 해석={rule['days']} 시각={rule['startTimeRaw']}~{rule['endTimeRaw']}")
+                        print(f"     방법: {rule['method']}")
+                    print(f"   미수거일: {zone['uncollectedDays']} · {zone['department']} {zone['departmentPhone']} · 기준일 {zone['baseDate']}")
+    except (InvalidCoordinate, ValueError) as exc:
+        print(f"입력 오류: {exc}", file=sys.stderr)
+        return 2
+    except psycopg.Error as exc:
+        print(f"DB 오류({type(exc).__name__})", file=sys.stderr)
+        return 1
     return 0
 
 
@@ -228,25 +427,70 @@ def main(argv: list[str] | None = None) -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     admin = sub.add_parser("create-admin", help="관리자 계정 생성")
     admin.add_argument("--username", required=True)
+    fetch = sub.add_parser("fetch", help="공식 공개 파일 내려받기(data/raw에 보관, DB 변경 없음)")
+    fetch.add_argument("dataset", choices=["stations"])
     collect = sub.add_parser("collect", help="공공데이터 수집")
-    collect.add_argument("dataset", choices=["benefits", "documents"])
+    collect.add_argument("dataset", choices=["benefits", "documents", "stations", "waste"])
     collect.add_argument("--dry-run", action="store_true", help="DB에 쓰지 않고 건수만 확인")
+    collect.add_argument("--source-dir", help="stations: fetch로 보관한 폴더(기본: 가장 최근)")
+    collect.add_argument("--file", help="waste: 공식 화면에서 내려받은 CSV 경로")
+    collect.add_argument("--downloaded-at", help="waste: 내려받은 시각(ISO, 시간대 포함)")
+    collect.add_argument("--download-url", default="https://file.localdata.go.kr/file/household_waste_info/info",
+                         help="waste: 내려받은 공식 주소")
+    collect.add_argument("--base-date", help="waste: 원천 데이터 기준일(YYYY-MM-DD, 파일명에 없을 때)")
+    collect.add_argument("--mode", choices=["snapshot", "incremental"], default="snapshot",
+                         help="waste: snapshot(기본)=파일을 전체 현재 상태로 대조. 저장된 규칙이 파일에 없고 D로도 설명되지 않으면 "
+                              "전체 수집을 거부하고 기존 데이터를 유지(누락만으로 삭제하지 않음). 삭제는 원천이 D로 표시하고 저장 규칙의 "
+                              "구·군이 같은 관리번호만. incremental=제공처의 증분 의미 확인 전까지 운영 사용 차단(실행 시 거부)")
     index = sub.add_parser("index", help="벡터 색인")
     index.add_argument("dataset", choices=["documents", "benefits"])
     index.add_argument("--force", action="store_true", help="내용이 같아도 새 컬렉션에 다시 만든다")
     models = sub.add_parser("models", help="로컬 모델")
     models.add_argument("action", choices=["download"])
+    q = sub.add_parser("query", help="저장된 역·배출 규칙 조회")
+    q.add_argument("kind", choices=["stations-summary", "stations-nearest", "waste-coverage", "waste-rules"])
+    q.add_argument("--lat", type=float)
+    q.add_argument("--lng", type=float)
+    q.add_argument("--limit", type=int, default=3)
+    q.add_argument("--include-extended", action="store_true", help="동해선·부산김해경전철 포함")
+    q.add_argument("--no-group", action="store_true", help="환승역을 노선별로 따로 표시")
+    q.add_argument("--district")
+    q.add_argument("--type", choices=["general", "food", "recyclable", "temporary_bulk"])
+    q.add_argument("--area")
     args = parser.parse_args(argv)
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")  # 콘솔이 표시하지 못하는 문자 때문에 실패하지 않게 한다.
     if args.command == "create-admin":
         return create_admin(args.username)
+    if args.command == "fetch":
+        return fetch_stations()
     if args.command == "collect":
-        return collect_benefits(args.dry_run) if args.dataset == "benefits" else collect_documents()
+        if args.dataset == "documents":
+            return collect_documents()
+        if args.dataset == "stations":
+            return collect_stations(args.source_dir, args.dry_run)
+        if args.dataset == "waste":
+            if not args.file or not args.downloaded_at:
+                print("waste 수집에는 --file과 --downloaded-at이 필요합니다.", file=sys.stderr)
+                return 2
+            if args.mode == "incremental":
+                # 제공처의 증분 파일 의미(누락·빈 값·D)가 확인되기 전에는 운영에 쓰지 않는다(코드·테스트 경로만 유지).
+                print("incremental 모드는 제공처의 증분 파일 의미 확인 전까지 사용할 수 없습니다. 전체 파일로 snapshot 수집해 주세요.", file=sys.stderr)
+                return 2
+            return collect_waste(args.file, args.downloaded_at, args.download_url, args.base_date, args.dry_run, args.mode)
+        return collect_benefits(args.dry_run)
     if args.command == "index":
         return index_documents(args.force) if args.dataset == "documents" else index_benefits()
     if args.command == "models":
         return download_models()
+    if args.command == "query":
+        if args.kind == "stations-nearest" and (args.lat is None or args.lng is None):
+            print("--lat과 --lng가 필요합니다.", file=sys.stderr)
+            return 2
+        if args.kind == "waste-rules" and not args.district:
+            print("--district가 필요합니다.", file=sys.stderr)
+            return 2
+        return query(args.kind, args)
     return 2
 
 

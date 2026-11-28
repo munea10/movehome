@@ -281,7 +281,7 @@ def test_saved_session_conditions_can_be_used_for_search(api, load):
 
 def test_data_sources_show_only_real_collection_state(api, load, db_conn):
     before = {s["id"]: s for s in api.get("/api/data-sources").json()["items"]}
-    assert list(before) == [f"DATA-0{i}" for i in range(1, 8)] + ["SUPP-01"]
+    assert list(before) == ["DATA-01", "DATA-02", "DATA-03", "DATA-03-STD", "DATA-04", "DATA-05", "DATA-06", "DATA-07", "SUPP-01"]  # DATA-03-STD(0006), SUPP-01(0004)
     for source in before.values():
         assert set(source) == {"id", "name", "agency", "usageTerms", "updateCycle", "baseDate", "url", "status", "statusLabel", "lastCollectedAt", "lastAttemptFailed"}
         assert source["baseDate"] is None and "미수집(등록 예정)" in source["updateCycle"] and source["url"].startswith("https://")
