@@ -30,6 +30,12 @@ MESSAGES: dict[str, str] = {
     "AI_UNAVAILABLE": "AI 답변을 지금은 만들 수 없어요(일시 장애 또는 무료 이용 한도). 다른 기능은 계속 이용할 수 있어요.",
     "TIMEOUT": "응답이 늦어지고 있어요. 잠시 후 다시 시도해 주세요.",
     "SERVICE_UNAVAILABLE": "서비스를 일시적으로 사용할 수 없어요. 잠시 후 다시 시도해 주세요.",
+    # 지도·주변 시설(DATA-06) 조회 실패. 목록 등 다른 정보는 그대로 보여 준다(API_CONTRACT 공통 오류 예시 코드).
+    "MAP_UNAVAILABLE": "지도·주변 시설 정보를 지금 불러올 수 없어요. 다른 정보는 그대로 볼 수 있어요.",
+    # 결과 없음과 구분: 필요한 공식 자료를 아직 확보·수집하지 않았다(재시도해도 같다).
+    "DATA_UNAVAILABLE": "이 기능에 필요한 자료가 아직 준비되지 않았어요.",
+    # 검증된 자료(역·학교·행정동 이름)에서 위치를 찾지 못했고 주소 변환도 지금 쓸 수 없다. 임의 좌표를 쓰지 않는다.
+    "GEOCODER_UNAVAILABLE": "지금은 주소를 위치로 바꿀 수 없어요. 도시철도역 이름이나 학교 이름으로 찾아 주세요.",
     "INTERNAL_ERROR": "서버에서 요청을 처리하지 못했어요.",
     # 사진 질문(FR-012). 사유만 알리고 파일 이름·내용은 되돌려주지 않는다.
     "TOO_MANY_REQUESTS": "요청이 너무 많아요. 잠시 후 다시 시도해 주세요.",
@@ -44,7 +50,7 @@ MESSAGES: dict[str, str] = {
     "IMAGE_ANALYSIS_UNAVAILABLE": "개인정보 보호 조건이 확인되지 않아 지금은 사진 분석을 사용할 수 없어요. 다른 기능은 계속 이용할 수 있어요.",
 }
 
-RETRYABLE = {"SERVICE_UNAVAILABLE"}
+RETRYABLE = {"SERVICE_UNAVAILABLE", "MAP_UNAVAILABLE"}
 
 
 class ApiError(Exception):

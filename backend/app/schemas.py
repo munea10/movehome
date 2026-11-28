@@ -84,6 +84,24 @@ def _within(value: int, name: str) -> bool:
 SCHEMA_FIELDS = frozenset(LivingConditions.model_fields) | frozenset(Budget.model_fields) | {"query", "history", "answer", "conversationId"}
 
 
+class SchoolSearchRequest(Strict):
+    """학교 조회(FR-015). query는 동네·주소·역·학교 이름(정리·검증은 서비스에서), radiusM은 2000(기본) 또는 5000(사용자 확인 후)."""
+    query: str = Field(min_length=1, max_length=200)
+    radiusM: Literal[2000, 5000]
+
+
+class CompareRequest(Strict):
+    """동네 비교(FR-009). 추천 결과의 행정동 ID 2~3개만(생활 조건·개인정보 없음)."""
+    ids: list[str] = Field(min_length=2, max_length=3)
+
+    @field_validator("ids")
+    @classmethod
+    def _ids(cls, value: list[str]) -> list[str]:
+        if len(set(value)) != len(value) or not all(re.fullmatch(r"[A-Za-z0-9_-]{1,100}", v) for v in value):
+            raise ValueError("invalid ids")
+        return value
+
+
 class BenefitQuery(Strict):
     """혜택 조회 조건(FR-010). 세 값이 모두 필요하다."""
     district: Literal[DISTRICTS]  # type: ignore[valid-type]

@@ -66,6 +66,19 @@ class Settings(BaseSettings):
 
     # 공공데이터포털 일반 인증키(DATA-01 등 수집). 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않는다.
     data_go_kr_service_key: SecretStr | None = None
+    # NEIS 교육정보 개방 포털 인증키(DATA-05 수집). 없으면 샘플 5건만 나오므로 수집하지 않는다.
+    neis_api_key: SecretStr | None = None
+
+    # 카카오 로컬 REST API(DATA-06, COMP-10 MapService). 서버에서만 쓰며 프론트(VITE_)에 넣지 않는다.
+    # KAKAO_LOCAL_ENABLED=true일 때만 실제로 호출한다(무료 쿼터는 첫 번째로 활성화한 앱에만 있고 초과분은 유료).
+    kakao_rest_api_key: SecretStr | None = None
+    kakao_local_enabled: bool = False
+    # 이 서버가 하루(KST)에 보내는 로컬 API 요청 상한(재시도 포함). 공식 무료 일일 쿼터(API별 100,000건)보다 훨씬 낮게 둔다.
+    kakao_daily_call_limit: int = Field(1000, ge=0, le=100_000)
+    # 같은 요청 결과를 서버 메모리에만 두는 시간. 원본 요구사항 NFR-009의 24시간을 넘을 수 없다. DB·파일에는 저장하지 않는다.
+    kakao_cache_ttl_s: int = Field(24 * 60 * 60, ge=0, le=24 * 60 * 60)
+    kakao_cache_max_entries: int = Field(1000, ge=0, le=100_000)
+    kakao_timeout_s: float = Field(15, gt=0, le=15)
 
     # 브라우저 출처. 쿠키를 쓰므로 정확한 출처만 허용한다(와일드카드 금지).
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -78,7 +91,7 @@ class Settings(BaseSettings):
     session_sweep_interval_s: int = Field(60, ge=1, le=3600)
     session_max_count: int = Field(10_000, ge=10)
 
-    @field_validator("data_go_kr_service_key", "groq_api_key", "feedback_signing_key")
+    @field_validator("data_go_kr_service_key", "groq_api_key", "feedback_signing_key", "neis_api_key", "kakao_rest_api_key")
     @classmethod
     def _blank_key(cls, value: SecretStr | None) -> SecretStr | None:
         return value if value and value.get_secret_value().strip() else None

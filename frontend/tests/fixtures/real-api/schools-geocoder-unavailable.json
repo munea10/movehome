@@ -1,0 +1,8 @@
+{
+ "status": 503,
+ "body": {
+  "code": "GEOCODER_UNAVAILABLE",
+  "message": "지금은 주소를 위치로 바꿀 수 없어요. 도시철도역 이름이나 학교 이름으로 찾아 주세요.",
+  "retryable": false
+ }
+}

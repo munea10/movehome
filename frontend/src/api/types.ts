@@ -40,12 +40,25 @@ export type Neighborhood = {
   center: LatLng
   /** 추천 이유 1문장 이상 */
   reason: string
-  /** 자료 없으면 null */
-  rent: { avgMonthly: number | null; avgDeposit: number | null } | null
+  /** 자료 없으면 null. 표본 수·기간·전세 값은 실제 백엔드가 줄 때만 있다(계약 초안에 추가 제안). */
+  rent: {
+    avgMonthly: number | null
+    avgDeposit: number | null
+    housingType?: Code
+    samples?: number
+    monthlySamples?: number
+    jeonseAvgDeposit?: number | null
+    jeonseSamples?: number
+    period?: string | null
+  } | null
   /** 가까운 도시철도역. center는 지도 표시용(계약 초안에 추가 제안), 위치를 모르면 null 또는 생략 */
   station: { name: string; line: string; distanceM: number; center?: LatLng | null } | null
-  /** 시설 코드별 개수. 자료 없으면 null */
+  /** 시설 코드별 검색 결과 수(실제 전체 시설 수 아님). 자료 없으면 null */
   facilityCounts: Record<Code, number> | null
+  /** 코드별로 검색 상한에 걸려 'n곳 이상'인지(실제 백엔드만) */
+  facilityCountsAtLeast?: Record<Code, boolean> | null
+  /** 임시 점수(0~1)와 구성요소. 실제 백엔드만 준다. */
+  score?: { total: number; components: Record<string, number> }
   /** 지도에 표시할 인근 선호 시설 위치(FR-008, 계약 초안에 추가 제안). 자료 없으면 null 또는 생략 */
   facilities?: NearbyFacility[] | null
   sources: Source[]
@@ -60,7 +73,10 @@ export type NearbyFacility = {
   center: LatLng | null
 }
 
-export type RecommendResponse = MockMeta & { neighborhoods: Neighborhood[] }
+/** 추천 근거 확보 상태. complete가 false면 일부 자료가 없어 정상적인 전체 추천이 아니다(실제 백엔드만). */
+export type RecommendCoverage = { complete?: boolean; missing: string[]; notes: string[] }
+
+export type RecommendResponse = MockMeta & { neighborhoods: Neighborhood[]; coverage?: RecommendCoverage }
 
 // ── 동네 비교 (FR-009, 계약 초안 미합의) ──────────────────────────
 /** 비교 요청. 동네 ID 2~3개만 보낸다(조건·개인정보 없음). */
@@ -69,7 +85,7 @@ export type CompareRequest = { ids: string[] }
 /** 비교표에 필요한 값만 담는다. 값을 모르면 null(화면에는 '자료 없음'). */
 export type NeighborhoodCompareItem = Pick<Neighborhood, 'id' | 'name' | 'district' | 'rent' | 'station' | 'facilityCounts' | 'sources'>
 
-export type CompareResponse = MockMeta & { neighborhoods: NeighborhoodCompareItem[] }
+export type CompareResponse = MockMeta & { neighborhoods: (NeighborhoodCompareItem & Pick<Neighborhood, 'facilityCountsAtLeast'>)[]; coverage?: RecommendCoverage }
 
 // ── 학교 정보 (FR-015·016, 계약 초안 미합의) ───────────────────────
 export type SchoolLevel = 'elementary' | 'middle' | 'high'
@@ -104,6 +120,8 @@ export type SchoolSearchResponse = MockMeta & {
   radiusM: SchoolRadius
   schools: SchoolItem[]
   sources: Source[]
+  /** 부산 초·중·고 중 위치를 확인하지 못해 결과에 나올 수 없는 학교 수(실제 백엔드만) */
+  coverage?: { schoolsTotal: number; unlocatedSchools: number; addressMissing: number }
 }
 
 // ── 혜택 (FR-010, 011) ────────────────────────────────────────

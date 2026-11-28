@@ -2,6 +2,7 @@ import { ExternalLink, Info, RotateCcw, Search } from 'lucide-react'
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent } from 'react'
 import { safeHttpUrl } from '@/api/benefits'
 import type { SchoolLevel } from '@/api/types'
+import { KakaoMarkerMap, type MapMarker } from '@/components/map/kakao-marker-map'
 import { MapBoundary, MapUnavailable } from '@/components/map/map-frame'
 import { SchoolCard } from '@/components/schools/school-card'
 import { SchoolMap } from '@/components/schools/school-map'
@@ -38,6 +39,19 @@ function Results({ result, onRefine }: { result: Result; onRefine: () => void })
   // 개발 전용: ?mock=map-error 로 지도 로딩 실패 화면을 확인한다. 실제 지도 연동 후에는 SDK 상태로 대체한다.
   const mapFailed = isMock && new URLSearchParams(window.location.search).get('mock') === 'map-error'
   const expanded = radiusM === 5000
+  const markers: MapMarker[] = [
+    ...(response.location?.center ? [{ id: 'origin', position: response.location.center, label: '◎', title: `검색한 곳: ${response.location.label}`, kind: 'origin' as const }] : []),
+    ...shown.filter(({ school }) => school.center).map(({ number, school }) => ({
+      id: school.id, position: school.center!, label: String(number), title: `${number}번 ${school.name}`, kind: 'primary' as const,
+    })),
+  ]
+  const coverage = response.coverage
+  const coverageNote = coverage && coverage.unlocatedSchools > 0 && (
+    <p role="note" className="rounded-xl border border-line bg-white px-4 py-3 text-sm leading-relaxed text-ink-muted">
+      부산 초·중·고 {coverage.schoolsTotal.toLocaleString('ko-KR')}곳 중 {coverage.unlocatedSchools.toLocaleString('ko-KR')}곳은 위치를 확인하지 못해
+      (주소 미확인 {coverage.addressMissing.toLocaleString('ko-KR')}곳 포함) 이 결과에 나오지 않을 수 있어요. 거리는 직선거리예요.
+    </p>
+  )
 
   const header = (
     <div className="flex flex-wrap items-center gap-2">
@@ -58,6 +72,7 @@ function Results({ result, onRefine }: { result: Result; onRefine: () => void })
       <div className="space-y-4">
         {header}
         {mockNote}
+        {coverageNote}
         <div role="alert" className="rounded-card border border-coral/40 bg-coral-50 p-5">
           <p className="font-semibold">입력한 곳을 찾지 못했어요.</p>
           <p className="mt-1 text-sm leading-relaxed text-ink-muted">동네 이름이나 도로명 주소를 다시 입력해 주세요. 예: 전포동, 부산진구 중앙대로 600</p>
@@ -72,6 +87,7 @@ function Results({ result, onRefine }: { result: Result; onRefine: () => void })
       <div className="space-y-4">
         {header}
         {mockNote}
+        {coverageNote}
         {expanded ? (
           <EmptyState text="반경 5km 안에서도 학교를 찾지 못했어요. 다른 동네나 주소로 다시 찾아보거나 관할 교육지원청에 문의해 주세요." />
         ) : (
@@ -92,6 +108,7 @@ function Results({ result, onRefine }: { result: Result; onRefine: () => void })
     <div className="space-y-4">
       {header}
       {mockNote}
+        {coverageNote}
       <div className="flex flex-wrap items-center gap-2">
         <p className="mr-1 text-sm text-ink-muted">학교 {response.schools.length}곳</p>
         <div role="group" aria-label="학교 종류 보기" className="flex flex-wrap gap-2">
@@ -129,8 +146,13 @@ function Results({ result, onRefine }: { result: Result; onRefine: () => void })
             <MapBoundary subject="학교가" listHint="학교 목록은">
               <SchoolMap schools={shown} origin={response.location?.center} selectedId={active?.school.id} onSelect={setSelected} />
             </MapBoundary>
+          ) : isMock ? (
+            <MapUnavailable reason="failed" subject="학교가" listHint="학교 목록은" />
           ) : (
-            <MapUnavailable reason={mapFailed ? 'failed' : 'not-connected'} subject="학교가" listHint="학교 목록은" />
+            // 실제 모드: 카카오맵 번호 마커(키 없음·실패 시 안내로 바뀌고 목록은 유지)
+            <MapBoundary subject="학교가" listHint="학교 목록은">
+              <KakaoMarkerMap label="학교 위치 지도" markers={markers} selectedId={active?.school.id} onSelect={setSelected} subject="학교가" listHint="학교 목록은" />
+            </MapBoundary>
           )}
           {isMock && !mapFailed && !response.location?.center && (
             <p role="status" className="text-[13px] text-ink-subtle">검색한 곳의 위치를 알 수 없어 지도에 표시하지 않았어요.</p>

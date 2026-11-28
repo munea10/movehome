@@ -26,6 +26,9 @@ export type ServerErrorCode =
   | 'TOO_MANY_REQUESTS'
   | 'JOB_UNAVAILABLE'
   | 'ALREADY_SUBMITTED'
+  // 지도·학교·추천(feature/public-data-school-map)
+  | 'DATA_UNAVAILABLE'
+  | 'GEOCODER_UNAVAILABLE'
 
 /** 프론트 전용 코드. 서버가 만들지 않으며 계약에 포함하지 않는다. */
 export type ClientErrorCode = 'NETWORK_ERROR' | 'CLIENT_TIMEOUT' | 'ABORTED' | 'INVALID_RESPONSE' | 'MOCK_UNAVAILABLE' | 'UNKNOWN'
@@ -53,6 +56,7 @@ const SERVER_CODES: readonly ServerErrorCode[] = [
   'UNAUTHORIZED', 'FORBIDDEN', 'CONFLICT', 'CANCELLED', 'NOT_IMPLEMENTED', 'PAYLOAD_TOO_LARGE',
   'IMAGE_REQUIRED', 'IMAGE_COUNT', 'IMAGE_TYPE', 'IMAGE_TOO_LARGE', 'IMAGE_CORRUPT', 'IMAGE_DIMENSIONS', 'IMAGE_ANALYSIS_UNAVAILABLE',
   'TOO_MANY_REQUESTS', 'JOB_UNAVAILABLE', 'ALREADY_SUBMITTED',
+  'DATA_UNAVAILABLE', 'GEOCODER_UNAVAILABLE',
 ]
 
 export function toApiErrorCode(code: unknown): ServerErrorCode | 'UNKNOWN' {
@@ -84,6 +88,8 @@ const FALLBACK_MESSAGE: Record<ApiErrorCode, string> = {
   TOO_MANY_REQUESTS: '요청이 너무 많아요. 잠시 후 다시 시도해 주세요.',
   JOB_UNAVAILABLE: '이 데이터는 지금 서버에서 갱신할 수 없어요. 데이터 상태의 사유를 확인해 주세요.',
   ALREADY_SUBMITTED: '이 답변에 대한 의견은 이미 받았어요.',
+  DATA_UNAVAILABLE: '이 기능에 필요한 자료가 아직 준비되지 않았어요. 자료가 준비되면 이용할 수 있어요.',
+  GEOCODER_UNAVAILABLE: '지금은 주소를 위치로 바꿀 수 없어요. 도시철도역 이름이나 학교 이름으로 찾아 주세요.',
   NETWORK_ERROR: '네트워크 연결을 확인해 주세요.',
   ABORTED: '요청이 취소됐어요.',
   INVALID_RESPONSE: '응답 형식을 확인할 수 없어요. 잠시 후 다시 시도해 주세요.',

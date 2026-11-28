@@ -1,0 +1,83 @@
+{
+ "status": 200,
+ "body": {
+  "locationFound": true,
+  "location": {
+   "label": "합성역",
+   "center": {
+    "lat": 35.17,
+    "lng": 129.07
+   }
+  },
+  "radiusM": 2000,
+  "schools": [
+   {
+    "id": "7150000",
+    "name": "합성0초등학교",
+    "level": "elementary",
+    "address": "부산광역시 해운대구 합성로 0",
+    "establishmentType": "공립",
+    "coeducation": "남여공학",
+    "website": "http://synthetic0.example.kr",
+    "distanceM": 300,
+    "center": {
+     "lat": 35.17269796,
+     "lng": 129.07
+    }
+   },
+   {
+    "id": "7150001",
+    "name": "합성1중학교",
+    "level": "middle",
+    "address": "부산광역시 해운대구 합성로 1",
+    "establishmentType": "공립",
+    "coeducation": "남여공학",
+    "website": "http://synthetic1.example.kr",
+    "distanceM": 600,
+    "center": {
+     "lat": 35.17539592,
+     "lng": 129.07
+    }
+   },
+   {
+    "id": "7150002",
+    "name": "합성2고등학교",
+    "level": "high",
+    "address": "부산광역시 해운대구 합성로 2",
+    "establishmentType": "공립",
+    "coeducation": "남여공학",
+    "website": "http://synthetic2.example.kr",
+    "distanceM": 900,
+    "center": {
+     "lat": 35.17809388,
+     "lng": 129.07
+    }
+   }
+  ],
+  "sources": [
+   {
+    "title": "도시철도 역정보",
+    "provider": "부산교통공사",
+    "url": "https://www.data.go.kr/data/3077187/fileData.do",
+    "baseDate": null
+   },
+   {
+    "title": "학교기본정보",
+    "provider": "부산광역시교육청(NEIS 교육정보 개방 포털)",
+    "url": "https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2",
+    "baseDate": "2026-11-28"
+   },
+   {
+    "title": "전국초중등학교위치표준데이터",
+    "provider": "한국교육시설안전원(소관 교육부)",
+    "url": "https://www.data.go.kr/data/15021148/standard.do",
+    "baseDate": "2026-10-01"
+   }
+  ],
+  "coverage": {
+   "schoolsTotal": 4,
+   "unlocatedSchools": 1,
+   "addressMissing": 0
+  }
+ }
+}

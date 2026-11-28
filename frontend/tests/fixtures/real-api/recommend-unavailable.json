@@ -1,0 +1,8 @@
+{
+ "status": 503,
+ "body": {
+  "code": "DATA_UNAVAILABLE",
+  "message": "이 기능에 필요한 자료가 아직 준비되지 않았어요.",
+  "retryable": false
+ }
+}

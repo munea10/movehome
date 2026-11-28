@@ -2,6 +2,7 @@ import { ArrowRight, Info, Pencil, Scale, Search } from 'lucide-react'
 import { useLayoutEffect, useState, useSyncExternalStore } from 'react'
 import { Link, useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
+import { KakaoMarkerMap, type MapMarker } from '@/components/map/kakao-marker-map'
 import { MapBoundary, MapUnavailable } from '@/components/map/map-frame'
 import { NeighborhoodMap } from '@/components/neighborhoods/neighborhood-map'
 import { NearbyPlaces } from '@/components/neighborhoods/nearby-places'
@@ -48,6 +49,15 @@ export function NeighborhoodsPage() {
   const active = items.find((n) => n.id === activeId)
   // 개발 전용: ?mock=map-error 로 지도 로딩 실패 화면을 확인한다. 실제 지도 연동 후에는 SDK 상태로 대체한다.
   const mapFailed = isMock && new URLSearchParams(window.location.search).get('mock') === 'map-error'
+  const coverage = result?.response.coverage
+  // 실제 지도: 추천 동네 번호 마커 + 선택한 동네의 가까운 역·선호 시설(검색 결과) 마커
+  const markers: MapMarker[] = [
+    ...items.map((n) => ({ id: n.id, position: n.center, label: String(n.rank), title: `${n.rank}위 ${n.district} ${n.name}`, kind: 'primary' as const })),
+    ...(active?.station?.center ? [{ id: `station-${active.id}`, position: active.station.center, label: '역', title: `${active.station.name} (${active.station.line})`, kind: 'station' as const }] : []),
+    ...(active?.facilities ?? []).filter((f) => f.center).map((f, i) => ({
+      id: `facility-${active?.id}-${i}`, position: f.center!, label: '•', title: `${f.name}${f.distanceM !== null ? ` (직선 ${f.distanceM}m)` : ''}`, kind: 'facility' as const,
+    })),
+  ]
 
   function compareSelected() {
     const outcome = requestCompare()
@@ -122,6 +132,12 @@ export function NeighborhoodsPage() {
                     개발용 예시 데이터예요. 입력한 조건을 반영하지 않은 고정 결과이며 실제 추천·실거래가·위치가 아니에요.
                   </p>
                 )}
+                {coverage && coverage.complete === false && (
+                  <div role="status" className="rounded-xl border border-coral/40 bg-coral-50 px-4 py-3 text-sm leading-relaxed text-coral-ink">
+                    <p className="font-semibold">일부 자료가 없어 완전한 추천이 아니에요.</p>
+                    {coverage.notes.length > 0 && <ul className="mt-1 list-disc pl-5">{coverage.notes.map((note) => <li key={note}>{note}</li>)}</ul>}
+                  </div>
+                )}
                 {stale && (
                   <p role="status" className="rounded-xl border border-line bg-white px-4 py-3 text-sm text-ink-muted">
                     생활 조건이 바뀌었어요. 아래 결과는 이전 조건의 결과이니 ‘다시 추천받기’를 눌러 주세요.
@@ -163,8 +179,12 @@ export function NeighborhoodsPage() {
                           <MapBoundary>
                             <NeighborhoodMap neighborhoods={items} selectedId={activeId} onSelect={setSelected} />
                           </MapBoundary>
+                        ) : isMock ? (
+                          <MapUnavailable reason="failed" />
                         ) : (
-                          <MapUnavailable reason={mapFailed ? 'failed' : 'not-connected'} />
+                          <MapBoundary>
+                            <KakaoMarkerMap label="추천 동네 지도" markers={markers} selectedId={activeId} onSelect={setSelected} />
+                          </MapBoundary>
                         )}
                         {active && <NearbyPlaces n={active} />}
                       </div>
