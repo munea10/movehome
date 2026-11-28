@@ -7,7 +7,7 @@
 import { SCHOOL_QUERY_MAX, SCHOOL_RADIUS_M, safeSchoolError, searchSchools } from '@/api/schools'
 import type { ApiError } from '@/api/errors'
 import type { SchoolRadius, SchoolSearchResponse } from '@/api/types'
-import { checkSession, expireSession, registerSessionPart, touchSession, type SessionExpiry } from './session'
+import { checkSession, createLineage, expireSession, registerSessionPart, touchSession, type SessionExpiry } from './session'
 
 export type SchoolNotice = SessionExpiry | null
 type Status = 'idle' | 'loading' | 'success' | 'error'
@@ -42,8 +42,10 @@ export function subscribeSchools(listener: () => void) {
   }
 }
 
+const lineage = createLineage()
 function setState(next: SchoolState) {
   state = next
+  lineage.note({ draft: state.draft })
   listeners.forEach((listener) => listener())
 }
 
@@ -61,7 +63,17 @@ function clear(notice: SchoolNotice) {
   setState(initial(notice, state.revision + 1))
 }
 
-const unregister = registerSessionPart({ hasData, expire: clear })
+const unregister = registerSessionPart({
+  hasData,
+  expire: clear,
+  capture: () => (lineage.start({ draft: state.draft }), { draft: state.draft, revision: state.revision }),
+  expireCaptured: () => {
+    // 그때 있던 결과·요청과 그때 초안을 고친 입력은 지우고, 새로 쓴 독립 초안은 남긴다(C7).
+    const keep = lineage.carries({ draft: state.draft }) ? '' : state.draft // 비운 적 없이 이어 고친 초안은 지운다
+    clear('session-expired')
+    if (keep) setState({ ...state, draft: keep })
+  },
+})
 import.meta.hot?.dispose(unregister)
 
 /** 입력 검증. 통과하면 앞뒤 공백을 뺀 검색어, 아니면 안내 문구. */

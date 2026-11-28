@@ -1,4 +1,4 @@
-import { handleServerExpiry, sessionMark } from '@/lib/session'
+import { handleServerExpiry, noteResponseSession, sessionMark } from '@/lib/session'
 import { ApiError, fallbackMessage, toApiErrorCode } from './errors'
 
 export { ApiError } from './errors'
@@ -6,11 +6,18 @@ export { ApiError } from './errors'
 const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 
 // 백엔드의 외부 API 재시도(NFR-002·AI-REQ-02)와 별개인 프론트 요청 제한 시간.
+export const SESSION_HEADER = 'X-MoveHome-Session'
+export const CLOSED_HEADER = 'X-MoveHome-Session-Closed'
+
 export const REQUEST_TIMEOUT_MS = { default: 15_000, text: 35_000, image: 45_000 } as const
 
 export type RequestOptions = {
   signal?: AbortSignal
   timeoutMs?: number
+  /** 성공 응답의 머리글을 읽는다(세션 종료 때 끝난 세션 식별자 등) */
+  onHeaders?: (headers: Headers) => void
+  /** 추가 요청 머리글(세션 시작 값 등, 개인정보 없음) */
+  headers?: Record<string, string>
 }
 
 type JsonOptions = RequestOptions & {
@@ -75,12 +82,17 @@ async function request(
 
   // no-store: 멈춘 조회가 HTTP 캐시 잠금으로 같은 주소의 저장(다른 탭 포함)을 막지 않게 하고, 세션 응답을 캐시에 남기지 않는다.
   const init: RequestInit = { method, credentials: 'include', cache: 'no-store', signal }
+  const headers: Record<string, string> = {}
+  // 이 탭이 묶인 세션을 밝혀, 그 세션이 끝났으면 서버가 다른 세션에 쓰지 않게 한다(공개 식별자, 토큰 아님).
+  if (sent.session) headers[SESSION_HEADER] = sent.session
+  Object.assign(headers, opts.headers)
   if (body && 'json' in body) {
-    init.headers = { 'Content-Type': 'application/json' }
+    headers['Content-Type'] = 'application/json'
     init.body = JSON.stringify(body.json)
   } else if (body && 'form' in body) {
     init.body = body.form // multipart boundary는 브라우저가 지정한다.
   }
+  if (Object.keys(headers).length) init.headers = headers
 
   let response: Response | undefined
   let text: string
@@ -102,6 +114,11 @@ async function request(
     throw new ApiError(status, 'NETWORK_ERROR', fallbackMessage('NETWORK_ERROR'), true)
   }
 
+  if (response.ok) {
+    const closedOnSuccess = (response.headers.get(CLOSED_HEADER) ?? '').split(',').map((id) => id.trim()).filter(Boolean)
+    noteResponseSession(sent, response.headers.get(SESSION_HEADER) || null, closedOnSuccess)
+    opts.onHeaders?.(response.headers)
+  }
   if (response.ok && opts.responseType === 'no-content') {
     if (response.status === 204) return undefined
     throw invalidResponse(response.status)
@@ -115,7 +132,8 @@ async function request(
     const { code, message, retryable } = payload as Record<string, unknown>
     const errorCode = toApiErrorCode(code)
     // 만료는 어느 API에서 알게 되든 공통으로 처리한다. 이전 세션에서 보낸 요청의 늦은 응답이면 취소된 요청으로 본다.
-    if (errorCode === 'SESSION_EXPIRED' && !(await handleServerExpiry(sent))) {
+    const closed = (response.headers.get(CLOSED_HEADER) ?? '').split(',').map((id) => id.trim()).filter(Boolean)
+    if (errorCode === 'SESSION_EXPIRED' && !(await handleServerExpiry(sent, closed))) {
       throw new ApiError(response.status, 'ABORTED', fallbackMessage('ABORTED'))
     }
     throw new ApiError(
@@ -146,6 +164,10 @@ export function apiPut(path: string, json: unknown, opts?: JsonOptions | NoConte
 /** 본문 없이 보내고 204 응답만 성공으로 보는 요청 */
 export const apiPostEmpty = (path: string, opts?: RequestOptions): Promise<void> =>
   request('POST', path, undefined, { ...opts, responseType: 'no-content' }) as Promise<void>
+
+/** JSON 본문을 보내고 204 응답만 성공으로 보는 요청 */
+export const apiPostNoContent = (path: string, json: unknown, opts?: RequestOptions): Promise<void> =>
+  request('POST', path, { json }, { ...opts, responseType: 'no-content' }) as Promise<void>
 
 /** 본문 없는 204 응답만 성공으로 보는 삭제 요청 */
 export const apiDelete = (path: string, opts?: RequestOptions): Promise<void> =>

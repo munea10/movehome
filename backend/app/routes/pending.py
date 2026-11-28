@@ -9,13 +9,10 @@ from app.errors import error_response
 router = APIRouter(tags=["not-implemented"])
 
 PENDING = [
-    ("POST", "/api/chat", "텍스트 상담 FR-001~005 (AI 연동 단계)"),
-    ("POST", "/api/chat/image", "이미지 질의 FR-012~014 (VLM 연동 단계)"),
     ("POST", "/api/neighborhoods/recommend", "동네 추천 FR-007·008"),
     ("POST", "/api/neighborhoods/compare", "동네 비교 FR-009"),
     ("GET", "/api/locations/suggest", "위치 자동완성 UC-006 E2"),
     ("POST", "/api/schools/search", "학교 조회 FR-015·016"),
-    ("POST", "/api/feedback", "답변 피드백 FR-019 (실제 답변 ID 발급 후)"),
 ]
 
 

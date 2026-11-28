@@ -154,6 +154,111 @@ class BenefitRepository:
         ).fetchone()
 
 
+@dataclass(frozen=True)
+class DocumentRow:
+    id: str
+    title: str
+    provider: str
+    url: str
+    district_code: str | None
+    category: str
+    license: str
+    base_date: date | None
+    content_sha256: str
+    body: str
+    source_id: str
+
+
+class DocumentRepository:
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def list_active(self) -> list[dict]:
+        return self.conn.execute(
+            """SELECT t.*, d.name AS district FROM documents t LEFT JOIN districts d ON d.code = t.district_code
+               WHERE t.withdrawn_at IS NULL ORDER BY t.id"""
+        ).fetchall()
+
+    def upsert(self, row: DocumentRow) -> str:
+        """'inserted' | 'updated' | 'unchanged'. 트랜잭션 안에서 호출한다."""
+        found = self.conn.execute(
+            """
+            INSERT INTO documents AS t (id, title, provider, url, district_code, category, license, base_date, content_sha256, body, source_id)
+            VALUES (%(id)s, %(title)s, %(provider)s, %(url)s, %(district_code)s, %(category)s, %(license)s, %(base_date)s, %(content_sha256)s, %(body)s, %(source_id)s)
+            ON CONFLICT (id) DO UPDATE SET
+                title = EXCLUDED.title, provider = EXCLUDED.provider, url = EXCLUDED.url, district_code = EXCLUDED.district_code,
+                category = EXCLUDED.category, license = EXCLUDED.license, base_date = EXCLUDED.base_date, content_sha256 = EXCLUDED.content_sha256,
+                body = EXCLUDED.body, source_id = EXCLUDED.source_id, collected_at = now(), withdrawn_at = NULL,
+                updated_at = CASE WHEN t.withdrawn_at IS NOT NULL OR
+                    (t.title, t.provider, t.url, t.district_code, t.category, t.license, t.base_date, t.content_sha256, t.source_id)
+                    IS DISTINCT FROM
+                    (EXCLUDED.title, EXCLUDED.provider, EXCLUDED.url, EXCLUDED.district_code, EXCLUDED.category, EXCLUDED.license,
+                     EXCLUDED.base_date, EXCLUDED.content_sha256, EXCLUDED.source_id)
+                    THEN now() ELSE t.updated_at END
+            RETURNING (xmax = 0) AS inserted, (updated_at = now()) AS changed
+            """,
+            vars(row),
+        ).fetchone()
+        return "inserted" if found["inserted"] else "updated" if found["changed"] else "unchanged"
+
+    _META = """t.id, t.title, t.provider, t.url, t.category, t.license, t.base_date, t.content_sha256, t.source_id,
+               d.name AS district"""
+
+    def current(self, ids: list[str], *, body: bool = False, lock: bool = False) -> dict[str, dict]:
+        """지금 제공 중인(철회되지 않은) 문서의 현재 값. 철회됐거나 없는 문서는 결과에 없다.
+        lock=True면 트랜잭션이 끝날 때까지 그 행의 변경을 막는다(색인 활성화 검사용)."""
+        rows = self.conn.execute(
+            f"""SELECT {self._META}{', t.body' if body else ''} FROM documents t LEFT JOIN districts d ON d.code = t.district_code
+                WHERE t.id = ANY(%s) AND t.withdrawn_at IS NULL ORDER BY t.id{' FOR SHARE OF t' if lock else ''}""",
+            (ids,),
+        ).fetchall()
+        return {r["id"]: r for r in rows}
+
+    def all_current(self, *, lock: bool = False) -> list[dict]:
+        """제공 중인 모든 문서의 메타데이터(본문 제외)"""
+        return self.conn.execute(
+            f"""SELECT {self._META} FROM documents t LEFT JOIN districts d ON d.code = t.district_code
+                WHERE t.withdrawn_at IS NULL ORDER BY t.id{' FOR SHARE OF t' if lock else ''}"""
+        ).fetchall()
+
+    def withdraw_except(self, ids: list[str]) -> int:
+        return self.conn.execute(
+            "UPDATE documents SET withdrawn_at = now() WHERE withdrawn_at IS NULL AND id <> ALL(%s)", (ids,)
+        ).rowcount
+
+    def set_chunk_counts(self, counts: dict[str, int]) -> None:
+        for document_id, count in counts.items():
+            self.conn.execute("UPDATE documents SET chunk_count = %s WHERE id = %s", (count, document_id))
+
+
+class VectorIndexRepository:
+    """벡터 컬렉션 이력. 검색에는 active 하나만 쓴다."""
+
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def active(self) -> dict | None:
+        return self.conn.execute("SELECT * FROM vector_indexes WHERE status = 'active'").fetchone()
+
+    def begin(self, collection: str, embedding_model: str, dimension: int, settings: dict, content_sha256: str) -> int:
+        return self.conn.execute(
+            """INSERT INTO vector_indexes (collection, embedding_model, dimension, settings, content_sha256, status)
+               VALUES (%s, %s, %s, %s, %s, 'building') RETURNING id""",
+            (collection, embedding_model, dimension, Jsonb(settings), content_sha256),
+        ).fetchone()["id"]
+
+    def activate(self, index_id: int, document_count: int, chunk_count: int) -> None:
+        """트랜잭션 안에서 호출한다. 이전 active는 retired로 남기고 컬렉션은 지우지 않는다."""
+        self.conn.execute("UPDATE vector_indexes SET status = 'retired' WHERE status = 'active'")
+        self.conn.execute(
+            "UPDATE vector_indexes SET status = 'active', activated_at = now(), document_count = %s, chunk_count = %s WHERE id = %s AND status = 'building'",
+            (document_count, chunk_count, index_id),
+        )
+
+    def fail(self, index_id: int) -> None:
+        self.conn.execute("UPDATE vector_indexes SET status = 'failed' WHERE id = %s AND status = 'building'", (index_id,))
+
+
 class DataSourceRepository:
     def __init__(self, conn: psycopg.Connection):
         self.conn = conn

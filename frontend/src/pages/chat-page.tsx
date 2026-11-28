@@ -1,4 +1,5 @@
 import { RotateCcw } from 'lucide-react'
+import { EndSessionControl } from '@/components/session/end-session'
 import { useEffect, useLayoutEffect, useRef, useSyncExternalStore } from 'react'
 import { useLocation } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
@@ -110,6 +111,7 @@ export function ChatPage() {
             <RotateCcw aria-hidden className="size-4" /> 새 대화
           </Button>
         )}
+        <EndSessionControl compact />
       </div>
 
       <div

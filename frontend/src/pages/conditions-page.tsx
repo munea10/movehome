@@ -8,6 +8,7 @@ import type { ApiError } from '@/api/errors'
 import { isMockEnabledFor } from '@/api/mock-config'
 import { ROUTES } from '@/app/routes'
 import { AmountInput } from '@/components/conditions/amount-input'
+import { EndSessionControl } from '@/components/session/end-session'
 import { CheckboxCards, RadioCards } from '@/components/conditions/option-cards'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Field, Fieldset, inputClass } from '@/components/ui/field'
@@ -257,6 +258,9 @@ export function ConditionsPage() {
           </div>
           <p role="status" className="min-h-5 text-sm text-ink-muted">{notice === 'reset' ? '입력한 조건을 모두 지웠어요.' : ''}</p>
         </form>
+        <div className="mt-6">
+          <EndSessionControl />
+        </div>
 
         {saved && (
           <section

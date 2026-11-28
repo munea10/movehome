@@ -8,6 +8,8 @@
 | 익명 서버 세션(생활 조건·최근 대화 5턴) | `app/sessions.py`, `app/routes/session.py` | COMP-02·03 |
 | PostgreSQL 연결 풀·마이그레이션·Repository | `app/db/`, `app/repositories.py` | COMP-13 RDB Repository |
 | 공공데이터 수집·정제·적재(DATA-01) | `app/collectors/`, `app/cli.py` | COMP-11 DataCollector |
+| 정착 안내 문서 수집·분할·색인 | `app/collectors/documents.py`, `app/chunking.py`, `app/rag_index.py` | COMP-11·14 |
+| 로컬 임베딩, AI 제공자, 상담 흐름·근거 확인 | `app/embeddings.py`, `app/ai.py`, `app/chat.py`, `app/grounding.py` | COMP-03·04·09·12 |
 | 혜택 목록·상세, 데이터 출처 | `app/routes/benefits.py`, `app/routes/data_sources.py` | COMP-05 BenefitService |
 | ChromaDB 저장·Top-k 검색, RAGRetriever 인터페이스 | `app/vector_store.py` | COMP-09, COMP-14 |
 | 개인정보 마스킹, 비밀번호 해시 | `app/privacy.py`, `app/security.py` | NFR-003·007, AI-REQ-03 |
@@ -69,9 +71,13 @@ VITE_USE_MOCK=false VITE_API_BASE_URL=http://localhost:8000 npm run dev
 | `SESSION_COOKIE_SECURE` | 운영 필수 | HTTPS 운영에서 `true`(운영 환경에서 false면 시작하지 않음) |
 | `SESSION_IDLE_MINUTES` | 아니요 | 세션 미사용 만료(기본 30) |
 | `DATA_GO_KR_SERVICE_KEY` | 수집할 때 | 공공데이터포털 일반 인증키. 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않음 |
+| `GROQ_API_KEY` | 상담 | GroqCloud 무료 플랜 키. 없으면 상담만 503 `AI_UNAVAILABLE`이고 다른 기능은 동작 |
+| `AI_TEXT_MODEL`, `AI_INTENT_MODEL`, `AI_REASONING_EFFORT`, `AI_BASE_URL` | 아니요 | 모델·제공자 교체용(기본 `qwen/qwen3.8-27b`, 추론 `none`) |
+| `AI_ZERO_RETENTION_CONFIRMED` | 운영 | Groq Zero Data Retention을 사람이 확인했을 때만 `true`. 운영에서는 아니면 상담을 열지 않음 |
+| `EMBEDDING_DIR`, `RAG_TOP_K`, `RAG_MIN_SCORE` | 아니요 | 로컬 모델 위치(Git 제외), 검색 개수(4), 유사도 기준(0.86) |
 | `APP_ENV`, `LOG_LEVEL` | 아니요 | `production`이면 API 문서 비활성 |
 
-다음 연동 단계에서 필요한 API Key(현재 코드에서 읽지 않음): LLM/VLM API Key, 임베딩 API Key, NEIS 교육정보 개방 포털 인증키, 카카오 REST API 키(서버용). 카카오맵 JavaScript 키는 프론트용 공개 키로 별도 관리한다.
+다음 연동 단계에서 필요한 API Key(현재 코드에서 읽지 않음): NEIS 교육정보 개방 포털 인증키, 카카오 REST API 키(서버용). 카카오맵 JavaScript 키는 프론트용 공개 키로 별도 관리한다.
 
 ## 테스트
 ```bash
@@ -86,9 +92,10 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 | `POST/DELETE /api/session`, `GET/PUT/DELETE /api/session/conditions` | 구현(서버 세션) |
 | `GET /api/health`, `GET /api/health/live` | 구현 |
 | `POST /api/benefits`, `GET /api/benefits/{id}` | 구현(수집한 DATA-01만 조회). 한 번도 수집하지 않았으면 503 `SERVICE_UNAVAILABLE` |
-| `GET /api/data-sources` | 구현(DATA-01~07, 실제 수집 상태 표시) |
+| `POST /api/chat` | 구현(정착 상담 RAG·혜택 정형 조회). 본문 `{query, history?}`, 동네·학교·기타는 `noEvidence`. 미합의 계약 포함 |
+| `GET /api/data-sources` | 구현(DATA-01~07과 SUPP-01, 실제 수집 상태 표시) |
 | `/api/admin/*` | 관리자 인증 구현 전이라 항상 403 `FORBIDDEN`(Mock 인증·클라이언트 표시를 신뢰하지 않음) |
-| `/api/chat`, `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/schools/search`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
+| `/api/chat/image`, `/api/neighborhoods/recommend`, `/api/neighborhoods/compare`, `/api/locations/suggest`, `/api/schools/search`, `/api/feedback` | 미구현: 501 `NOT_IMPLEMENTED`(가짜 데이터·성공 응답 없음, 요청 본문을 읽지 않음) |
 
 오류 응답은 항상 `{code, message, retryable}`이며 메시지는 코드별 고정 문구다(요청 값을 되돌려주지 않음). 검증 실패는 400 `INVALID_INPUT`.
 
@@ -117,10 +124,29 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 | DATA-04 | [전국생활쓰레기배출정보표준데이터](https://www.data.go.kr/data/15025450/standard.do) | 행정안전부(지자체 등록) | 이용허락범위 제한 없음 | 미수집 |
 | DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한 없음, 출처 표시 | 미수집 |
 | DATA-06 | 카카오맵·로컬 API | 카카오 | 이용약관 저장·캐시 범위 확인 전 | 미연동 |
-| DATA-07 | 정착 안내 문서 | 부산시·구·군 | 문서별 공공누리 유형 확인 전 | 미수집 |
+| DATA-07 | 정착 안내 문서(중구·서구·동래구 30건) | 부산 중구·서구·동래구 | 페이지에 표시된 공공누리 제1·2유형만(제2유형은 상업적 이용금지). 표시 없음·제3·4유형·자동 접근 제한 페이지 제외 | 수집·색인(2026-11-26) |
+| SUPP-01 | [찾기 쉬운 생활법령정보](https://www.easylaw.go.kr/)(정착 절차 8건) | 법제처 | 영리 포함 자유 이용, 출처 표시. DATA-07과 구분되는 보충 자료(요구사항 변경 제안) | 수집·색인(2026-11-26) |
+
+## AI 정착 상담 (GroqCloud 무료 + 로컬 임베딩)
+```bash
+.venv/bin/python -m app.db.migrate
+.venv/bin/python -m app.cli models download     # 임베딩 모델 약 135MB(고정 revision·SHA-256 확인), 한 번만
+.venv/bin/python -m app.cli collect documents   # 안내 문서 수집(robots.txt·이용 조건을 매번 확인)
+.venv/bin/python -m app.cli index documents     # 새 컬렉션에 색인하고 확인되면 전환(내용이 같으면 재사용)
+```
+- **흐름**: 질문·최근 대화 마스킹 → 의도 분류(LLM) → 정착 상담은 로컬 임베딩·검색 → 근거 기반 생성(LLM, 엄격한 JSON 스키마) → 근거 번호·숫자·금액·기한·주소 확인 → 출력 마스킹. 확인되지 않으면 답변 대신 "근거 없음"이다.
+- **임베딩**: `intfloat/multilingual-e5-small`(MIT, revision 고정, ONNX int8, 384차원, 평균 풀링·L2 정규화, `query:`/`passage:`). CPU에서 실행하고 질문·문서를 외부 추론 API로 보내지 않는다. 첫 상담 때 한 번 올린다(메모리 약 0.4GB).
+- **색인**: 조각 목표 350토큰·중첩 50토큰(실제 토크나이저, 상한 480<512), cosine. 컬렉션 이력은 `vector_indexes`에 있고 `active`만 검색한다. 이전·실패 컬렉션은 지우지 않는다.
+- **무료 한도**: 공식 문서 기준 분당 30회·하루 1,000회·분당 8,000토큰·하루 200,000토큰(계정에서 다를 수 있음). 상담 1건은 약 2,000토큰·2회 호출. 429는 `retry-after`를 따르고 그동안 외부로 보내지 않는다. 키 순환·다중 계정을 쓰지 않는다.
+- **실패**: 호출당 15초, 1회 재시도, 전체 30초. 시간 초과는 504 `TIMEOUT`, 그 밖은 503 `AI_UNAVAILABLE`. 혜택·출처 등 비AI 기능은 계속 동작한다.
+- **개인정보**: 질문·답변·대화를 저장하거나 로그에 남기지 않는다. 최근 대화는 요청에 실린 값만 쓰고 버린다. Groq의 Zero Data Retention은 콘솔 설정이라 코드로 확인할 수 없으므로 **합성 입력만 사용**하고 공개 배포하지 않는다.
+- **혜택 질문**: AI가 설명하지 않고 기존 혜택 조회 결과와 고정 안내문만 돌려준다(혜택 원문은 아직 벡터 색인 전).
+- **평가**: `eval/`에 최종 평가 문항이 있다. `python eval/run_eval.py retrieval|masking`은 무료, `intent --live`·`rag --live`는 Groq를 호출한다.
+
+프론트 혼합 모드: `VITE_MOCK_DISABLE=session,chat,benefits,dataSources VITE_API_BASE_URL=http://localhost:8000 npm run dev`
 
 ## Vector Store 색인 규칙
-실제 색인 전에 컬렉션의 거리 방식(cosine)·임베딩 모델·차원을 확인하고 다르면 `VectorStoreIncompatible`로 거부한다. 기존 컬렉션은 지우지 않으며 모델을 바꿀 때는 `CHROMA_COLLECTION`에 새 버전 이름을 쓴다. 임베딩 모델이 정해지지 않아 실제 색인은 하지 않았다.
+실제 색인 전에 컬렉션의 거리 방식(cosine)·임베딩 모델·차원을 확인하고 다르면 `VectorStoreIncompatible`로 거부한다. 기존 컬렉션은 지우지 않으며 모델을 바꿀 때는 `CHROMA_COLLECTION`에 새 버전 이름을 쓴다. 상담 검색은 이미 있는 활성 컬렉션만 열고 새로 만들지 않는다.
 
 ## 세션 정책
 - 일반 사용자는 회원가입 없이 무작위 토큰 쿠키(HttpOnly, SameSite=Lax, Path=/api, 만료일 없는 세션 쿠키)로 구분한다. 서버는 토큰의 SHA-256 값만 보관한다.
@@ -139,4 +165,4 @@ DB 테스트는 `TEST_DATABASE_URL`의 DB에 임시 스키마를 만들어 쓰�
 - 응답에 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`를 붙인다. 운영에서는 HTTPS와 `SESSION_COOKIE_SECURE=true`가 필요하다.
 
 ## 오픈소스 라이선스(주요 의존성)
-FastAPI(MIT), Starlette(BSD-3-Clause), Uvicorn(BSD-3-Clause), Pydantic·pydantic-settings(MIT), psycopg·psycopg-pool(LGPL-3.0), ChromaDB(Apache-2.0), PostgreSQL(PostgreSQL License), pytest(MIT), HTTPX(BSD-3-Clause). pgserver는 로컬 개발 전용(배포·CI 미사용)이며 패키지 메타데이터에 라이선스 표기가 없어 팀 확인이 필요하다.
+FastAPI(MIT), Starlette(BSD-3-Clause), Uvicorn(BSD-3-Clause), Pydantic·pydantic-settings(MIT), psycopg·psycopg-pool(LGPL-3.0), ChromaDB(Apache-2.0), PostgreSQL(PostgreSQL License), pytest(MIT), HTTPX(BSD-3-Clause), ONNX Runtime(MIT), Tokenizers(Apache-2.0), NumPy(BSD-3-Clause). 임베딩 모델 multilingual-e5-small(MIT). LLM은 GroqCloud에서 제공하는 Qwen 모델을 API로 호출한다(모델 파일 미포함). pgserver는 로컬 개발 전용(배포·CI 미사용)이며 패키지 메타데이터에 라이선스 표기가 없어 팀 확인이 필요하다.

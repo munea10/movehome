@@ -134,6 +134,7 @@ export type ImageReply = {
 
 export function toImageReply(response: ImageChatResponse): ImageReply {
   const mask = (text: string) => maskChatText(text)
+  const maybe = (text: string | null | undefined) => (text == null ? null : mask(text))
   return {
     messageId: response.messageId,
     imageType: response.imageType,
@@ -149,9 +150,24 @@ export function toImageReply(response: ImageChatResponse): ImageReply {
     waste: response.waste ? {
       itemName: mask(response.waste.itemName),
       district: response.waste.district,
-      method: mask(response.waste.method),
+      method: maybe(response.waste.method),
       days: response.waste.days.map(mask),
-      time: response.waste.time === null ? null : mask(response.waste.time),
+      time: maybe(response.waste.time),
+      // 확장 항목(팀 합의 전). 표시에 쓰는 값만 가려서 둔다(담당 부서 전화번호 등은 두지 않는다).
+      ...(response.waste.status ? {
+        status: response.waste.status,
+        category: response.waste.category,
+        categoryLabel: maybe(response.waste.categoryLabel) ?? undefined,
+        place: maybe(response.waste.place),
+        exceptions: maybe(response.waste.exceptions),
+        baseDate: response.waste.baseDate ?? null,
+        reason: maybe(response.waste.reason) ?? undefined,
+        zones: (response.waste.zones ?? []).map((zone) => ({
+          managementArea: maybe(zone.managementArea), targetArea: maybe(zone.targetArea), method: maybe(zone.method),
+          daysRaw: maybe(zone.daysRaw), days: zone.days.map(mask), time: maybe(zone.time), timeRaw: maybe(zone.timeRaw),
+          place: maybe(zone.place), uncollectedDays: maybe(zone.uncollectedDays), baseDate: zone.baseDate,
+        })),
+      } : {}),
     } : null,
     needsDistrict: 'needsDistrict' in response && response.needsDistrict === true,
     sources: response.sources.map((source) => ({ ...source, title: mask(source.title), provider: mask(source.provider) })),

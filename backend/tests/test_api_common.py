@@ -45,10 +45,11 @@ def test_pending_endpoints_never_return_fake_success(client, method, path):
     assert "isMock" not in r.text
 
 
-def test_image_endpoint_rejects_without_reading_upload(client):
+def test_image_endpoint_validates_and_never_fakes_success(client):
+    """사진 API는 구현됐다(FR-012). 형식이 다른 합성 파일은 사유와 함께 거부하고, 기본 설정에서는 분석을 막아 가짜 결과를 주지 않는다."""
     files = {"image": ("upload.png", io.BytesIO(b"\x89PNG synthetic"), "image/png")}
     r = client.post("/api/chat/image", files=files, data={"query": "합성"})
-    assert r.status_code == 501
+    assert r.status_code == 415 and r.json()["code"] == "IMAGE_TYPE" and "isMock" not in r.text
 
 
 @pytest.mark.parametrize(

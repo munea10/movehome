@@ -70,11 +70,16 @@ def _require_collected(conn) -> None:
 
 @router.post("", summary="혜택 후보 목록 FR-010")
 def list_benefits(query: BenefitQuery, request: Request) -> BenefitListResponse:
-    # 자녀 동반 가구는 19세 미만 대상 혜택도 후보에 넣는다(원천의 대상연령이 신청자가 아니라 자녀 나이일 수 있다).
-    ages = {query.ageGroup} | ({"under-19"} if query.householdType == "with-children" else set())
     with request.app.state.db.connection() as conn:
         _require_collected(conn)
-        rows = BenefitRepository(conn).search(query.district, sorted(ages), query.householdType)
+        return list_for(BenefitRepository(conn), query.district, query.ageGroup, query.householdType)
+
+
+def list_for(repo: BenefitRepository, district: str, age_group: str, household_type: str) -> BenefitListResponse:
+    """혜택 화면과 상담이 같은 규칙으로 조회한다."""
+    # 자녀 동반 가구는 19세 미만 대상 혜택도 후보에 넣는다(원천의 대상연령이 신청자가 아니라 자녀 나이일 수 있다).
+    ages = {age_group} | ({"under-19"} if household_type == "with-children" else set())
+    rows = repo.search(district, sorted(ages), household_type)
     today = _today()
     # 구·군 → 부산시 순서 안에서, 조건이 확인되고 접수 기간이 지나지 않은 후보를 먼저 보여 준다(나머지도 빼지 않는다).
     rows.sort(key=lambda r: (r["level"] == "city", closed_on(r["apply_period"], today) is not None, not r["age_groups"]))

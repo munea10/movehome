@@ -81,7 +81,7 @@ def _within(value: int, name: str) -> bool:
 
 
 # 로그에 남겨도 되는 요청 필드 이름(사용자가 만든 키와 구분하는 허용 목록)
-SCHEMA_FIELDS = frozenset(LivingConditions.model_fields) | frozenset(Budget.model_fields)
+SCHEMA_FIELDS = frozenset(LivingConditions.model_fields) | frozenset(Budget.model_fields) | {"query", "history", "answer", "conversationId"}
 
 
 class BenefitQuery(Strict):
@@ -89,6 +89,31 @@ class BenefitQuery(Strict):
     district: Literal[DISTRICTS]  # type: ignore[valid-type]
     ageGroup: Literal["under-19", "19-34", "35-49", "50-64", "65-plus"]
     householdType: Literal["single", "couple", "with-children", "other"]
+
+
+class ChatHistoryTurn(Strict):
+    query: str = Field(min_length=1, max_length=600)
+    answer: str | None = Field(default=None, max_length=4000)
+
+
+class ChatRequest(Strict):
+    """상담 질문(FR-001: 1~500자). history는 최근 대화이며 이번 요청에만 쓰고 저장하지 않는다(FR-005)."""
+    query: str
+    history: list[ChatHistoryTurn] = Field(default_factory=list, max_length=5)
+    # 서버가 준 대화 식별자. 이전 대화(history)는 이 식별자가 지금 세션의 대화와 같을 때만 쓴다.
+    conversationId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
+
+    @field_validator("query")
+    @classmethod
+    def _query(cls, value: str) -> str:
+        if not value.strip() or len(value) > 500:
+            raise ValueError("invalid query")
+        return value
+
+
+class ChatResetRequest(Strict):
+    """새 대화: 지울 대화 식별자(서버가 준 값). 없으면 지울 것이 없다."""
+    conversationId: str | None = Field(default=None, pattern=r"^[A-Za-z0-9_-]{16,64}$")
 
 
 class BenefitItem(BaseModel):
@@ -123,6 +148,11 @@ class DataSourceItem(BaseModel):
     updateCycle: str | None
     baseDate: date | None
     url: str
+    # 확장(팀 합의 전): 자료 확보 상태와 마지막 성공 수집일, 최근 시도 실패 여부
+    status: str
+    statusLabel: str
+    lastCollectedAt: date | None
+    lastAttemptFailed: bool
 
 
 class DataSourceListResponse(BaseModel):

@@ -21,6 +21,8 @@ export function FeedbackBar({ messageId }: { messageId: string }) {
   if (entry?.status === 'sending') status = '보내는 중…'
   else if (entry?.status === 'sent') {
     status = entry.isMock ? '의견이 접수됐어요. (개발용 예시라 실제로 저장되지는 않았어요.)' : '의견이 접수됐어요. 고마워요.'
+  } else if (entry?.status === 'error' && entry.error?.code === 'ALREADY_SUBMITTED') {
+    status = '이 답변에 대한 의견은 이미 접수돼 있어요(처음 보낸 의견만 저장해요).'
   } else if (entry?.status === 'error') {
     status = `${errorMessage(entry.error)} ${entry.error?.retryable ? '다시 눌러 보내 주세요.' : '의견을 접수하지 못했어요.'}`
   }

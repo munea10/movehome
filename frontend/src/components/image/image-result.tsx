@@ -1,5 +1,5 @@
 import { CalendarClock, ClipboardList, Clock, FileText, Info, MapPin, Trash2 } from 'lucide-react'
-import { useId, useState } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import { Button } from '@/components/ui/button'
 import { MockBadge } from '@/components/ui/mock-badge'
 import { ErrorState, NoEvidenceState } from '@/components/ui/state-views'
@@ -47,33 +47,75 @@ function NoticeCard({ reply }: { reply: ImageReply }) {
   )
 }
 
+const WASTE_STATUS = {
+  confirmed: { label: '원문 기준 안내', tone: 'bg-sky-100 text-brand' },
+  needs_check: { label: '확인 필요', tone: 'bg-coral-50 text-coral-ink' },
+  unavailable: { label: '자료 없음', tone: 'border border-line bg-white text-ink-muted' },
+  unclassifiable: { label: '분류 불가', tone: 'bg-coral-50 text-coral-ink' },
+} as const
+
+function Row({ label, value, icon }: { label: string; value: string | null | undefined; icon?: ReactNode }) {
+  return (
+    <div>
+      <dt className="flex items-center gap-1 font-semibold">{icon}{label}</dt>
+      <dd className={value ? 'mt-0.5 whitespace-pre-line break-words text-ink' : 'mt-0.5 text-ink-subtle'}>{value || WASTE_NOT_FOUND}</dd>
+    </div>
+  )
+}
+
 function WasteCard({ reply }: { reply: ImageReply }) {
   const waste = reply.waste
   if (!waste) return null
+  const status = waste.status
+  const days = waste.days.length ? waste.days.join(', ') : null
   return (
     <div className="mt-3 rounded-xl border border-line bg-canvas p-4">
-      <h3 className="flex items-start gap-2 text-base font-bold leading-snug">
-        <Trash2 aria-hidden className="mt-0.5 size-5 shrink-0 text-dusty" />
-        <span className="min-w-0 break-words">{waste.itemName}</span>
-      </h3>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="flex min-w-0 items-start gap-2 text-base font-bold leading-snug">
+          <Trash2 aria-hidden className="mt-0.5 size-5 shrink-0 text-dusty" />
+          <span className="min-w-0 break-words">{waste.itemName}</span>
+        </h3>
+        {status && <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${WASTE_STATUS[status].tone}`}>{WASTE_STATUS[status].label}</span>}
+      </div>
       <dl className="mt-3 space-y-3 text-sm leading-relaxed">
-        <div>
-          <dt className="flex items-center gap-1 font-semibold"><MapPin aria-hidden className="size-4 text-dusty" /> 안내 기준 구·군</dt>
-          <dd className="mt-0.5 text-ink">{waste.district}</dd>
-        </div>
-        <div>
-          <dt className="font-semibold">배출 방법</dt>
-          <dd className="mt-0.5 whitespace-pre-line break-words text-ink-muted">{waste.method}</dd>
-        </div>
-        <div>
-          <dt className="flex items-center gap-1 font-semibold"><CalendarClock aria-hidden className="size-4 text-dusty" /> 배출 요일</dt>
-          <dd className={waste.days.length ? 'mt-0.5 break-words text-ink' : 'mt-0.5 text-ink-subtle'}>{waste.days.length ? waste.days.join(', ') : WASTE_NOT_FOUND}</dd>
-        </div>
-        <div>
-          <dt className="flex items-center gap-1 font-semibold"><Clock aria-hidden className="size-4 text-dusty" /> 배출 시간</dt>
-          <dd className={waste.time ? 'mt-0.5 break-words text-ink' : 'mt-0.5 text-ink-subtle'}>{waste.time ?? WASTE_NOT_FOUND}</dd>
-        </div>
+        {waste.categoryLabel && <Row label="물품 분류" value={waste.categoryLabel} />}
+        <Row label="안내 기준 구·군" value={waste.district} icon={<MapPin aria-hidden className="size-4 text-dusty" />} />
+        {(!status || status === 'confirmed') && (
+          <>
+            <Row label="배출 방법" value={waste.method} />
+            <Row label="배출 요일" value={days} icon={<CalendarClock aria-hidden className="size-4 text-dusty" />} />
+            <Row label="배출 시간" value={waste.time} icon={<Clock aria-hidden className="size-4 text-dusty" />} />
+            {status && <Row label="배출 장소" value={waste.place} />}
+            {status && <Row label="예외 조건(미수거일 등)" value={waste.exceptions} />}
+            {status && <Row label="원천 기준일" value={waste.baseDate} />}
+          </>
+        )}
       </dl>
+      {status === 'unclassifiable' && (
+        <p className="mt-3 text-sm leading-relaxed text-ink">{waste.reason ?? '사진만으로 배출 종류를 정할 수 없어요.'} 일반 생활쓰레기로 내놓지 말고 구·군 안내에서 배출 방법을 확인해 주세요.</p>
+      )}
+      {status === 'unavailable' && (
+        <p className="mt-3 text-sm leading-relaxed text-ink-muted">이 구·군의 배출 규칙 자료를 확인하지 못했어요. 구·군청 안내에서 확인해 주세요.</p>
+      )}
+      {status === 'needs_check' && (
+        <div className="mt-3">
+          <p className="text-sm leading-relaxed text-ink">사는 곳에 맞는 규칙을 하나로 정할 수 없어 관리구역별 원문 조건을 보여 드려요. 내 주소가 어느 구역인지 확인한 뒤 따라 주세요.</p>
+          <ul className="mt-2 space-y-2">
+            {(waste.zones ?? []).map((zone, i) => (
+              <li key={i} className="rounded-lg border border-line bg-white p-3 text-[13px] leading-relaxed">
+                <p className="font-semibold break-words">{zone.managementArea ?? '관리구역 확인 불가'}</p>
+                {zone.targetArea && <p className="break-words text-ink-muted">대상 지역: {zone.targetArea}</p>}
+                <p className="break-words">배출 방법: {zone.method ?? WASTE_NOT_FOUND}</p>
+                <p className="break-words">배출 요일(원문): {zone.daysRaw ?? WASTE_NOT_FOUND}</p>
+                <p className="break-words">배출 시간: {zone.time ?? zone.timeRaw ?? WASTE_NOT_FOUND}</p>
+                {zone.place && <p className="break-words">배출 장소: {zone.place}</p>}
+                {zone.uncollectedDays && <p className="break-words">미수거일: {zone.uncollectedDays}</p>}
+                {zone.baseDate && <p className="text-ink-subtle">원천 기준일 {zone.baseDate}</p>}
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   )
 }

@@ -3,14 +3,14 @@ import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, typ
 import { Link } from 'react-router-dom'
 import { ADMIN_FIELD_MAX } from '@/api/admin'
 import { ApiError, errorMessage } from '@/api/errors'
-import type { AdminJob } from '@/api/types'
+import type { AdminDatasetState, AdminFeedbackSummary, AdminJob } from '@/api/types'
 import { ROUTES } from '@/app/routes'
 import { Button, buttonVariants } from '@/components/ui/button'
 import { Field, inputClass } from '@/components/ui/field'
 import { MockBadge } from '@/components/ui/mock-badge'
 import { ADMIN_DATASETS, datasetName, EXCLUDED_DATASET_NOTE } from '@/lib/admin-datasets'
 import {
-  adminSignIn, adminSignOut, checkAdminIdle, getAdminState, leaveDenied, MAX_HISTORY, recheckJob, runSelectedJob, selectDataset,
+  adminSignIn, adminSignOut, checkAdminIdle, getAdminState, leaveDenied, MAX_HISTORY, recheckJob, refreshOverview, runSelectedJob, selectDataset,
   subscribeAdmin, type AdminNotice,
 } from '@/lib/admin-store'
 import { isMockEnabledFor } from '@/api/mock-config'
@@ -158,8 +158,62 @@ function JobResult({ job, headingLevel: Heading = 'h3' }: { job: AdminJob; headi
   )
 }
 
+const STATUS_TEXT = { never: '실행 기록 없음', queued: '대기 중', running: '실행 중', succeeded: '최근 실행 성공', failed: '최근 실행 실패' } as const
+const KIND_LABEL: Record<string, string> = {
+  settlement: '정착 상담', neighborhood: '동네 추천', benefit: '혜택', school: '학교', other: '기타', image: '사진', unknown: '종류 미기록',
+}
+// 운영 승인·검토 없이는 만들지 않은 후속 관리 기능(데이터 삭제·수정·보류 해제 없음)
+const FOLLOW_UPS = [
+  '공식 역 폐쇄 확인', '공식 폐교 확인', '배출 규칙 폐지 확인', '보류 학교 좌표 검토', '주소 불일치 학교 검토',
+  '공공누리·RAG 원천 이용 승인', '전월세 CSV 스냅샷 완전성 확인',
+]
+
+/** 서버가 알려 준 데이터 종류별 상태. 실패한 최근 시도는 기준일로 보이지 않는다(기준일은 성공한 수집만 바꾼다). */
+function DatasetStatus({ item }: { item: AdminDatasetState }) {
+  const last = item.lastJob
+  return (
+    <span className="mt-2 block space-y-0.5 border-t border-line pt-2 text-[12.5px] leading-relaxed text-ink-muted">
+      <span className="flex flex-wrap items-center gap-1.5">
+        <span className={cn('rounded-md px-1.5 py-0.5 text-[11px] font-semibold', item.runnable ? 'bg-sky-100 text-brand' : 'bg-coral-50 text-coral-ink')}>
+          {item.runnable ? '실행 가능' : '실행 불가'}
+        </span>
+        <span>{STATUS_TEXT[item.status]}</span>
+      </span>
+      {item.unavailableText && <span className="block text-coral-ink">{item.unavailableText}</span>}
+      <span className="block">마지막 성공: {item.lastSuccessAt ? formatTime(item.lastSuccessAt) : '없음'}{item.lastProcessedCount !== null ? ` · ${item.lastProcessedCount.toLocaleString('ko-KR')}건` : ''}</span>
+      <span className="block">정보 기준일: {formatBaseDate(item.sourceBaseDate) ?? '수집 전'}</span>
+      {last?.status === 'failed' && (
+        <span className="block text-coral-ink">
+          최근 실패({last.finishedAt ? formatTime(last.finishedAt) : '시각 미확인'}) 사유 코드 {last.failureCode} · {last.keptExistingData ? '기존 데이터 유지' : '유지 여부 미확인'}
+        </span>
+      )}
+      <span className="block">예약: {item.schedule.policy}{item.schedule.automatic ? (item.schedule.nextRunAt ? ` · 다음 ${formatTime(item.schedule.nextRunAt)}` : ' · 예약 실행 꺼짐') : ''}</span>
+      {item.schedule.lastRun && <span className="block">최근 예약 회차 {item.schedule.lastRun.slot}: {item.schedule.lastRun.outcome === 'started' ? '실행함' : `건너뜀(${item.schedule.lastRun.skipCode})`}</span>}
+    </span>
+  )
+}
+
+function FeedbackSummary({ summary }: { summary: AdminFeedbackSummary | null }) {
+  return (
+    <section aria-labelledby="admin-feedback" className="space-y-3">
+      <h2 id="admin-feedback" className="text-lg font-bold">답변 피드백 집계</h2>
+      <p className="text-[13px] text-ink-muted">답변 종류별 건수만 보여 줘요. 질문·답변 본문·이용자 정보는 저장하지 않아요.</p>
+      {!summary ? <p className="text-sm text-ink-muted">집계를 불러오지 않았어요.</p> : (
+        <div className="rounded-card border border-line bg-white p-5 text-sm">
+          <p className="font-semibold">도움됨 {summary.helpful.toLocaleString('ko-KR')}건 · 도움 안 됨 {summary.notHelpful.toLocaleString('ko-KR')}건</p>
+          {summary.byKind.length > 0 && (
+            <ul className="mt-2 grid gap-1 text-ink-muted sm:grid-cols-2">
+              {summary.byKind.map((k) => <li key={k.kind}>{KIND_LABEL[k.kind] ?? k.kind}: 도움됨 {k.helpful} · 도움 안 됨 {k.notHelpful}</li>)}
+            </ul>
+          )}
+        </div>
+      )}
+    </section>
+  )
+}
+
 function Console() {
-  const { dataset, phase, current, runError, history } = useSyncExternalStore(subscribeAdmin, getAdminState)
+  const { dataset, phase, current, runError, history, overview, overviewError, feedback } = useSyncExternalStore(subscribeAdmin, getAdminState)
   const headingRef = useRef<HTMLHeadingElement>(null)
   useEffect(() => { headingRef.current?.focus({ preventScroll: true }) }, [])
   const busy = phase !== 'idle'
@@ -179,16 +233,19 @@ function Console() {
       <fieldset disabled={busy} className="min-w-0 rounded-card border border-line bg-white p-5 shadow-soft md:p-7">
         <legend className="px-1 text-[15px] font-semibold">갱신할 데이터 종류</legend>
         <div className="mt-2 grid gap-3 md:grid-cols-2">
-          {ADMIN_DATASETS.map((item) => (
+          {ADMIN_DATASETS.map((item) => {
+            const server = overview?.items.find((s) => s.dataset === item.id)
+            const blocked = server?.runnable === false
+            return (
             <label
               key={item.id}
               className={cn(
                 'flex cursor-pointer gap-3 rounded-xl border p-4 transition-colors has-[:focus-visible]:outline has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-brand',
                 dataset === item.id ? 'border-brand bg-sky-50' : 'border-line-strong bg-white hover:border-dusty',
-                busy && 'cursor-not-allowed opacity-70',
+                (busy || blocked) && 'cursor-not-allowed opacity-70',
               )}
             >
-              <input type="radio" name="admin-dataset" value={item.id} checked={dataset === item.id} onChange={() => selectDataset(item.id)} className="mt-1 size-4 shrink-0 accent-brand" />
+              <input type="radio" name="admin-dataset" value={item.id} checked={dataset === item.id} disabled={blocked} onChange={() => selectDataset(item.id)} className="mt-1 size-4 shrink-0 accent-brand" />
               <span className="min-w-0 text-sm leading-relaxed">
                 <span className="flex flex-wrap items-center gap-2">
                   <span className="font-semibold text-ink">{item.name}</span>
@@ -197,10 +254,19 @@ function Console() {
                 <span className="block break-words text-ink-muted">{item.provider}</span>
                 <span className="block text-[13px] text-ink-muted">갱신 주기: {item.cycle}</span>
                 <span className="block text-[13px] text-ink-muted">{KIND_TEXT[item.kind]}</span>
+                {server && <DatasetStatus item={server} />}
               </span>
             </label>
-          ))}
+            )
+          })}
         </div>
+        {overviewError && (
+          <p role="alert" className="mt-3 flex flex-wrap items-center gap-2 text-[13px] text-coral-ink">
+            서버의 데이터 상태를 불러오지 못했어요. {errorMessage(overviewError)}
+            <Button variant="outline" size="sm" onClick={() => void refreshOverview()}>다시 불러오기</Button>
+          </p>
+        )}
+        {overview && <p className="mt-3 text-[13px] text-ink-muted">예약 실행: {overview.schedulerEnabled ? '켜짐' : '꺼짐(기본값)'} · 노선 변경·원천 갱신·문서 갱신은 자동 감지하지 않아요.</p>}
         <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">{EXCLUDED_DATASET_NOTE}</p>
       </fieldset>
 
@@ -251,10 +317,18 @@ function Console() {
         </div>
       </section>
 
+      <FeedbackSummary summary={feedback} />
+
+      <section aria-labelledby="admin-follow-up" className="space-y-2">
+        <h2 id="admin-follow-up" className="text-lg font-bold">후속 검토 기능(미구현)</h2>
+        <p className="text-[13px] leading-relaxed text-ink-muted">아래 검토는 운영 승인 뒤 만들 예정이에요. 지금은 데이터를 지우거나 고치거나 보류 상태를 해제하는 기능이 없어요.</p>
+        <ul className="list-disc space-y-0.5 pl-5 text-sm text-ink-muted">{FOLLOW_UPS.map((item) => <li key={item}>{item}</li>)}</ul>
+      </section>
+
       <section aria-labelledby="admin-history" className="space-y-3">
         <h2 id="admin-history" className="text-lg font-bold">이전 실행 기록</h2>
         <p className="text-[13px] leading-relaxed text-ink-muted">
-          이 화면에서 실행한 기록만 최근 {MAX_HISTORY}건까지 임시로 보여 줘요(새로고침하거나 30분 동안 사용하지 않으면 지워져요). 서버의 수집 이력과 데이터 출처 기준일은 백엔드 연동 후 표시할 예정이에요.
+          이 화면에서 실행한 기록만 최근 {MAX_HISTORY}건까지 임시로 보여 줘요(새로고침하거나 30분 동안 사용하지 않으면 지워져요). 서버의 마지막 성공·실패와 정보 기준일은 위 데이터 종류별 상태에 표시돼요.
         </p>
         {history.length <= 1 ? (
           <p className="text-sm text-ink-muted">이전 기록이 없어요.</p>

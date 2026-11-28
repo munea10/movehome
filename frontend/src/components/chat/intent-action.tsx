@@ -1,6 +1,6 @@
 import { ArrowRight, Info } from 'lucide-react'
 import { Link } from 'react-router-dom'
-import { ROUTES } from '@/app/routes'
+import { benefitDetailPath, ROUTES } from '@/app/routes'
 import { buttonVariants } from '@/components/ui/button'
 import type { ChatReply } from '@/lib/chat-store'
 
@@ -19,6 +19,17 @@ export function IntentAction({ response }: { response: ChatReply }) {
 
   return (
     <div className="mt-4 rounded-xl border border-line bg-sky-50/70 p-4">
+      {intent === 'benefit' && response.benefitLinks && response.benefitLinks.length > 0 && (
+        <ul className="mb-3 space-y-1.5" aria-label="답변에 쓴 혜택의 상세 정보">
+          {response.benefitLinks.map((link) => (
+            <li key={link.id}>
+              <Link to={benefitDetailPath(link.id)} className="inline-flex items-start gap-1 break-words text-sm font-semibold text-brand underline-offset-2 hover:underline focus-visible:outline-brand">
+                <ArrowRight aria-hidden className="mt-0.5 size-4 shrink-0" /> {link.title} 상세·원문 보기
+              </Link>
+            </li>
+          ))}
+        </ul>
+      )}
       <p className="text-sm leading-relaxed text-ink">{action.text}</p>
       {intent === 'school' && <p className="mt-1 text-xs text-ink-subtle">실제 배정 학교는 관할 교육지원청에서 확인해야 해요.</p>}
       <Link to={action.route.path} className={buttonVariants({ variant: 'outline', size: 'sm', className: 'mt-3' })}>

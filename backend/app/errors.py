@@ -25,9 +25,23 @@ MESSAGES: dict[str, str] = {
     "UNAUTHORIZED": "인증이 필요해요.",
     "FORBIDDEN": "이 작업을 할 수 있는 권한이 없어요.",
     "CONFLICT": "이미 진행 중인 작업이 있어요.",
+    "CANCELLED": "새 대화를 시작해 이전 요청을 취소했어요.",
     "NOT_IMPLEMENTED": "아직 실제 서버에 연결되지 않은 기능이에요.",
+    "AI_UNAVAILABLE": "AI 답변을 지금은 만들 수 없어요(일시 장애 또는 무료 이용 한도). 다른 기능은 계속 이용할 수 있어요.",
+    "TIMEOUT": "응답이 늦어지고 있어요. 잠시 후 다시 시도해 주세요.",
     "SERVICE_UNAVAILABLE": "서비스를 일시적으로 사용할 수 없어요. 잠시 후 다시 시도해 주세요.",
     "INTERNAL_ERROR": "서버에서 요청을 처리하지 못했어요.",
+    # 사진 질문(FR-012). 사유만 알리고 파일 이름·내용은 되돌려주지 않는다.
+    "TOO_MANY_REQUESTS": "요청이 너무 많아요. 잠시 후 다시 시도해 주세요.",
+    "JOB_UNAVAILABLE": "이 데이터는 지금 서버에서 갱신할 수 없어요. 데이터 상태의 사유를 확인해 주세요.",
+    "ALREADY_SUBMITTED": "이 답변에 대한 의견은 이미 받았어요.",
+    "IMAGE_REQUIRED": "사진 1장을 함께 올려 주세요.",
+    "IMAGE_COUNT": "사진은 한 번에 1장만 올릴 수 있어요(움직이는 사진 제외).",
+    "IMAGE_TYPE": "JPG 또는 PNG 사진만 올릴 수 있어요. 파일 확장자나 형식을 바꾼 파일은 받을 수 없어요.",
+    "IMAGE_TOO_LARGE": "사진은 10MB 이하만 올릴 수 있어요.",
+    "IMAGE_CORRUPT": "사진을 열 수 없어요. 파일이 손상됐을 수 있으니 다른 사진을 올려 주세요.",
+    "IMAGE_DIMENSIONS": "사진 해상도가 너무 커요. 한 변 10,000픽셀, 전체 4,000만 픽셀 이하로 줄여 주세요.",
+    "IMAGE_ANALYSIS_UNAVAILABLE": "개인정보 보호 조건이 확인되지 않아 지금은 사진 분석을 사용할 수 없어요. 다른 기능은 계속 이용할 수 있어요.",
 }
 
 RETRYABLE = {"SERVICE_UNAVAILABLE"}

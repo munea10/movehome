@@ -5,3 +5,8 @@ pydantic-settings==2.16.3
 psycopg[binary,pool]==3.3.9
 psycopg-pool==3.3.3
 chromadb==1.5.9
+# 로컬 임베딩과 외부 호출. chromadb가 이미 설치하는 버전을 그대로 명시한다(새로 설치되는 패키지 없음).
+httpx==0.28.1
+numpy==2.5.5
+onnxruntime==1.32.0
+tokenizers==0.23.3

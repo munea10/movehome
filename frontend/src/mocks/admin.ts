@@ -84,4 +84,37 @@ const status = http.get('*/api/admin/jobs/:id', async ({ params }) => {
   return HttpResponse.json(job)
 })
 
-export const adminHandlers: HttpHandler[] = [login, start, status]
+// 데이터 종류별 상태·피드백 집계·로그아웃(예시). 실제 수집 이력이 아니며 모두 '실행 기록 없음'으로 보여 준다.
+const MOCK_DATASETS = [
+  ['benefits', 'DATA-01', '공공서비스(혜택) 정보', 'structured', '주 1회'], ['rent', 'DATA-02', '아파트 전월세 실거래가', 'structured', '월 1회'],
+  ['stations', 'DATA-03', '도시철도 역정보', 'structured', '노선 변경 시'], ['waste', 'DATA-04', '생활쓰레기 배출정보', 'structured', '원천 자료 갱신 시'],
+  ['schools', 'DATA-05', '학교 기본정보', 'structured', '학기별 1회'], ['documents', 'DATA-07', '정착 안내 문서', 'document', '승인된 문서 갱신 시'],
+] as const
+
+const datasets = http.get('*/api/admin/datasets', async () => {
+  await delay(300)
+  const blocked = denied()
+  if (blocked) return blocked
+  return HttpResponse.json({
+    isMock: true, schedulerEnabled: false,
+    items: MOCK_DATASETS.map(([dataset, dataId, name, kind, cycle]) => ({
+      dataset, dataId, name, kind, cycle, runnable: true, unavailableReason: null, unavailableText: null, status: 'never', lastJob: null,
+      lastSuccessAt: null, lastProcessedCount: null, sourceBaseDate: null, sourceCollectedAt: null,
+      schedule: { automatic: false, enabled: false, policy: '(예시) 예약 정책은 서버 설정으로 정해요.', nextRunAt: null, lastRun: null },
+    })),
+  })
+})
+
+const feedbackSummary = http.get('*/api/admin/feedback', async () => {
+  await delay(300)
+  const blocked = denied()
+  if (blocked) return blocked
+  return HttpResponse.json({ isMock: true, helpful: 0, notHelpful: 0, byKind: [] })
+})
+
+const logout = http.post('*/api/admin/logout', async () => {
+  signedIn = false
+  return new HttpResponse(null, { status: 204 })
+})
+
+export const adminHandlers: HttpHandler[] = [login, logout, datasets, feedbackSummary, start, status]
