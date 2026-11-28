@@ -1,6 +1,6 @@
 """RDB Repository(COMP-13). 모든 SQL은 매개변수 바인딩(%s)만 쓰고 문자열로 값을 이어 붙이지 않는다(SQL Injection 방어).
 
-혜택(DATA-01)과 데이터 출처 저장소까지 구현했다. 전월세·역·학교·배출정보 조회 저장소는 기능별 실제 연동 단계에서 추가한다.
+혜택(DATA-01)·아파트 전월세(DATA-02)와 데이터 출처 저장소까지 구현했다. 역·학교·배출정보 조회 저장소는 기능별 실제 연동 단계에서 추가한다.
 """
 from dataclasses import dataclass
 from datetime import date
@@ -241,3 +241,210 @@ class AdminAccountRepository:
             "SELECT id, username, password_hash, is_active, failed_attempts, locked_until FROM admin_accounts WHERE username = %s",
             (username,),
         ).fetchone()
+
+
+@dataclass(frozen=True)
+class RentRow:
+    """DATA-02 아파트 전월세 거래 1건(만원·㎡). 마지막 필드는 수집 시각이어야 한다(내용 비교에서 뺀다)."""
+    district_code: str
+    contract_month: date
+    legal_dong_name: str
+    legal_dong_code: str | None
+    jibun: str | None
+    apartment_name: str
+    apt_seq: str | None
+    contract_date: date
+    deposit_manwon: int
+    monthly_rent_manwon: int
+    area_m2: object  # Decimal | None (전용면적은 선택 항목)
+    floor: int | None
+    build_year: int | None
+    contract_type: str | None
+    contract_term: str | None
+    renewal_right_used: bool | None
+    prev_deposit_manwon: int | None
+    prev_monthly_rent_manwon: int | None
+    source_id: str
+    collected_at: object  # datetime
+
+
+# 면적이 없으면 NULL(구간 통계에서 빠지고 'all'에만 들어간다).
+_AREA_BAND_SQL = "CASE WHEN area_m2 IS NULL THEN NULL WHEN area_m2 <= 60 THEN 'le60' WHEN area_m2 <= 85 THEN '60to85' ELSE 'gt85' END"
+AREA_BANDS = ("all", "le60", "60to85", "gt85")
+
+
+class RentRepository:
+    """DATA-02 거래·수집 단위·통계. 법정동 이름은 원문 그대로이며 행정동으로 바꾸지 않는다."""
+
+    def __init__(self, conn: psycopg.Connection):
+        self.conn = conn
+
+    def partitions(self, keys: list[tuple[str, date]]) -> dict[tuple[str, date], dict]:
+        if not keys:
+            return {}
+        rows = self.conn.execute(
+            """SELECT p.* FROM apt_rent_partitions p
+               JOIN unnest(%s::text[], %s::date[]) AS k(district_code, contract_month)
+                 ON p.district_code = k.district_code AND p.contract_month = k.contract_month""",
+            ([k[0] for k in keys], [k[1] for k in keys]),
+        ).fetchall()
+        return {(r["district_code"], r["contract_month"]): r for r in rows}
+
+    def partition_counts(self) -> dict[tuple[str, date], int]:
+        rows = self.conn.execute("SELECT district_code, contract_month, row_count FROM apt_rent_partitions").fetchall()
+        return {(r["district_code"], r["contract_month"]): r["row_count"] for r in rows}
+
+    def replace_partition(self, district_code: str, month: date, rows: list[RentRow]) -> int:
+        """해당 (구·군, 연월)의 기존 거래를 지우고 새 거래를 넣는다. 지운 행 수를 돌려준다. 트랜잭션 안에서 호출한다."""
+        deleted = self.conn.execute(
+            "DELETE FROM apt_rent_transactions WHERE district_code = %s AND contract_month = %s", (district_code, month)
+        ).rowcount
+        if rows:
+            with self.conn.cursor() as cur:
+                cur.executemany(
+                    """INSERT INTO apt_rent_transactions (district_code, contract_month, seq, legal_dong_name, legal_dong_code, jibun,
+                           apartment_name, apt_seq, contract_date, deposit_manwon, monthly_rent_manwon, area_m2, floor, build_year, contract_type,
+                           contract_term, renewal_right_used, prev_deposit_manwon, prev_monthly_rent_manwon, source_id, collected_at)
+                       VALUES (%(district_code)s, %(contract_month)s, %(seq)s, %(legal_dong_name)s, %(legal_dong_code)s, %(jibun)s,
+                           %(apartment_name)s, %(apt_seq)s, %(contract_date)s, %(deposit_manwon)s, %(monthly_rent_manwon)s, %(area_m2)s, %(floor)s,
+                           %(build_year)s, %(contract_type)s, %(contract_term)s, %(renewal_right_used)s, %(prev_deposit_manwon)s,
+                           %(prev_monthly_rent_manwon)s, %(source_id)s, %(collected_at)s)""",
+                    [vars(r) | {"seq": i} for i, r in enumerate(rows, 1)],
+                )
+        return deleted
+
+    def save_partition(self, district_code, month, result_code, row_count, invalid_count, source_total, digest, collected_at,
+                       job_id) -> None:
+        self.conn.execute(
+            """INSERT INTO apt_rent_partitions (district_code, contract_month, result_code, row_count, invalid_count, source_total,
+                   content_sha256, collected_at, job_id)
+               VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (district_code, contract_month) DO UPDATE SET result_code = EXCLUDED.result_code, row_count = EXCLUDED.row_count,
+                   invalid_count = EXCLUDED.invalid_count, source_total = EXCLUDED.source_total,
+                   content_sha256 = EXCLUDED.content_sha256, collected_at = EXCLUDED.collected_at, job_id = EXCLUDED.job_id""",
+            (district_code, month, result_code, row_count, invalid_count, source_total, digest, collected_at, job_id),
+        )
+
+    def touch_partition(self, district_code, month, collected_at, job_id) -> None:
+        """내용이 같으면 거래는 그대로 두고 마지막 확인 시각만 바꾼다."""
+        self.conn.execute(
+            "UPDATE apt_rent_partitions SET collected_at = %s, job_id = %s WHERE district_code = %s AND contract_month = %s",
+            (collected_at, job_id, district_code, month),
+        )
+
+    def missing_partitions(self, districts: list[str], months: list[date]) -> int:
+        return self.conn.execute(
+            """SELECT count(*) AS n FROM unnest(%s::text[]) d(code) CROSS JOIN unnest(%s::date[]) m(month)
+               WHERE NOT EXISTS (SELECT 1 FROM apt_rent_partitions p WHERE p.district_code = d.code AND p.contract_month = m.month)""",
+            (districts, months),
+        ).fetchone()["n"]
+
+    def window_summary(self, start: date, end: date) -> dict:
+        return self.conn.execute(
+            "SELECT count(*) AS n, max(contract_date) AS latest FROM apt_rent_transactions WHERE contract_month BETWEEN %s AND %s",
+            (start, end),
+        ).fetchone()
+
+    def aggregate(self, start: date, end: date) -> list[dict]:
+        """(구·군 | 법정동) × 전세/월세 × (전체 | 신규 계약) × (전체 | 전용면적 구간)별 건수·산술 평균·사분위(선형 보간 percentile_cont)."""
+        return self.conn.execute(
+            f"""
+            WITH base AS (
+                SELECT district_code, legal_dong_name, housing_type, contract_type, deposit_manwon, monthly_rent_manwon, area_m2,
+                       contract_date, {_AREA_BAND_SQL} AS band
+                FROM apt_rent_transactions WHERE contract_month BETWEEN %(start)s AND %(end)s
+            ), expanded AS (
+                SELECT b.*, cs.contract_scope, ab.area_band, sc.scope,
+                       CASE WHEN sc.scope = 'district' THEN '' ELSE b.legal_dong_name END AS dong
+                FROM base b
+                CROSS JOIN (VALUES ('all'), ('new')) cs(contract_scope)
+                CROSS JOIN LATERAL (VALUES ('all'), (b.band)) ab(area_band)
+                CROSS JOIN (VALUES ('district'), ('legal_dong')) sc(scope)
+                WHERE (cs.contract_scope = 'all' OR b.contract_type = 'new') AND ab.area_band IS NOT NULL
+            )
+            SELECT scope, district_code, dong AS legal_dong_name, housing_type, contract_scope, area_band, count(*) AS n,
+                   avg(deposit_manwon) AS dep_avg, avg(monthly_rent_manwon) AS mon_avg,
+                   percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY deposit_manwon) AS dep,
+                   percentile_cont(ARRAY[0.25, 0.5, 0.75]) WITHIN GROUP (ORDER BY monthly_rent_manwon) AS mon,
+                   percentile_cont(0.5) WITHIN GROUP (ORDER BY area_m2) AS area,
+                   max(contract_date) AS latest
+            FROM expanded
+            GROUP BY scope, district_code, dong, housing_type, contract_scope, area_band
+            ORDER BY scope, district_code, dong, housing_type, contract_scope, area_band
+            """,
+            {"start": start, "end": end},
+        ).fetchall()
+
+    def replace_stats(self, rows: list[dict]) -> None:
+        self.conn.execute("DELETE FROM apt_rent_stats")
+        if rows:
+            with self.conn.cursor() as cur:
+                cur.executemany(
+                    """INSERT INTO apt_rent_stats (scope, district_code, legal_dong_name, housing_type, contract_scope, area_band,
+                           sample_count, sample_level, deposit_avg, monthly_avg, deposit_p25, deposit_median, deposit_p75, monthly_p25, monthly_median, monthly_p75,
+                           area_median_m2, window_start, window_end, latest_contract, computed_at)
+                       VALUES (%(scope)s, %(district_code)s, %(legal_dong_name)s, %(housing_type)s, %(contract_scope)s, %(area_band)s,
+                           %(sample_count)s, %(sample_level)s, %(deposit_avg)s, %(monthly_avg)s, %(deposit_p25)s, %(deposit_median)s, %(deposit_p75)s, %(monthly_p25)s,
+                           %(monthly_median)s, %(monthly_p75)s, %(area_median_m2)s, %(window_start)s, %(window_end)s,
+                           %(latest_contract)s, %(computed_at)s)""",
+                    rows,
+                )
+
+    def save_stats_run(self, start, end, latest, count, missing, computed_at, job_id) -> None:
+        self.conn.execute(
+            """INSERT INTO apt_rent_stats_runs (id, window_start, window_end, latest_contract, transaction_count, missing_partitions,
+                   computed_at, job_id)
+               VALUES (1, %s, %s, %s, %s, %s, %s, %s)
+               ON CONFLICT (id) DO UPDATE SET window_start = EXCLUDED.window_start, window_end = EXCLUDED.window_end,
+                   latest_contract = EXCLUDED.latest_contract, transaction_count = EXCLUDED.transaction_count,
+                   missing_partitions = EXCLUDED.missing_partitions, computed_at = EXCLUDED.computed_at, job_id = EXCLUDED.job_id""",
+            (start, end, latest, count, missing, computed_at, job_id),
+        )
+
+    def stats_run(self) -> dict | None:
+        return self.conn.execute("SELECT * FROM apt_rent_stats_runs WHERE id = 1").fetchone()
+
+    def stats_for(self, district_code: str, legal_dong_name: str | None = None, *, contract_scope: str = "all",
+                  area_band: str = "all") -> list[dict]:
+        """구·군(legal_dong_name=None) 또는 법정동의 전세·월세 통계. 거래가 없는 유형은 행이 없다."""
+        return self.conn.execute(
+            """SELECT * FROM apt_rent_stats WHERE scope = %s AND district_code = %s AND legal_dong_name = %s
+                   AND contract_scope = %s AND area_band = %s ORDER BY housing_type""",
+            ("district" if legal_dong_name is None else "legal_dong", district_code, legal_dong_name or "", contract_scope, area_band),
+        ).fetchall()
+
+    def district_status(self, district_code: str, months: list[date]) -> dict:
+        """창 안의 수집 상태: 수집한 달 수, 거래 없음으로 확인한 달 수, 미수집·실패 달 수."""
+        row = self.conn.execute(
+            """SELECT count(p.district_code) AS collected, count(p.district_code) FILTER (WHERE p.row_count = 0) AS empty
+               FROM unnest(%s::date[]) m(month)
+               LEFT JOIN apt_rent_partitions p ON p.district_code = %s AND p.contract_month = m.month""",
+            (months, district_code),
+        ).fetchone()
+        return {"collected": row["collected"], "empty": row["empty"], "missing": len(months) - row["collected"]}
+
+    def budget_fit(self, district_code: str, legal_dong_name: str | None, start: date, end: date, *, housing_type: str,
+                   deposit_max: int | None, monthly_max: int | None, area_band: str = "all") -> dict:
+        """예산 안에 든 실제 거래 수·비율. 월세는 보증금과 월세를 '둘 다' 만족한 거래만 센다(따로 비교하지 않는다).
+
+        제한 없음(None)은 그 조건을 적용하지 않는다. 전세는 monthly_max를 쓰지 않는다.
+        share는 fit/total(거래가 없으면 None), sample_level은 total 기준(통계와 같은 기준).
+        """
+        if housing_type not in ("jeonse", "monthly") or area_band not in AREA_BANDS:
+            raise ValueError("잘못된 조건")
+        row = self.conn.execute(
+            f"""SELECT count(*) AS total,
+                       count(*) FILTER (WHERE (%(dep)s::int IS NULL OR deposit_manwon <= %(dep)s::int)
+                                          AND (%(ht)s = 'jeonse' OR %(mon)s::int IS NULL OR monthly_rent_manwon <= %(mon)s::int)) AS fit
+                FROM apt_rent_transactions
+                WHERE district_code = %(d)s AND (%(dong)s::text IS NULL OR legal_dong_name = %(dong)s::text)
+                  AND contract_month BETWEEN %(start)s AND %(end)s AND housing_type = %(ht)s
+                  AND (%(band)s = 'all' OR {_AREA_BAND_SQL} = %(band)s)""",
+            {"dep": deposit_max, "mon": monthly_max, "ht": housing_type, "d": district_code, "dong": legal_dong_name,
+             "start": start, "end": end, "band": area_band},
+        ).fetchone()
+        from app.collectors.rent import sample_level  # 순환 import 방지
+
+        share = None if row["total"] == 0 else round(row["fit"] / row["total"], 4)
+        return {"total": row["total"], "fit": row["fit"], "share": share,
+                "sample_level": "none" if row["total"] == 0 else sample_level(row["total"])}

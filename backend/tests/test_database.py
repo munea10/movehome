@@ -18,6 +18,8 @@ from tests.conftest import make_settings
 EXPECTED_TABLES = {
     "schema_migrations", "data_sources", "districts", "admin_dongs", "benefits", "rent_transactions", "rent_stats",
     "subway_stations", "waste_disposal_rules", "schools", "documents", "admin_accounts", "collection_jobs", "answer_feedback",
+    "apt_rent_transactions", "apt_rent_partitions", "apt_rent_stats", "apt_rent_stats_runs",
+    "apt_rent_csv_files", "apt_rent_csv_transactions", "apt_rent_csv_relations", "apt_rent_csv_stats",
 }
 # 세션성 개인정보를 담는 테이블·컬럼이 없어야 한다(NFR-003).
 FORBIDDEN_COLUMNS = {"work_location", "conditions", "query", "question", "answer_text", "image", "session_id", "ip_address", "user_agent"}
@@ -31,7 +33,9 @@ def tables(conn, schema):
 def test_migrations_apply_once_and_rerun_is_noop(pg_schema):
     schema, url = pg_schema
     with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
-        assert migrate(conn) == ["0001", "0002", "0003"]
+        # 0004는 feature/settlement-rag(미병합)가 쓰는 번호라 이 브랜치에는 없다.
+        # 0013: DATA-02 대체 CSV(0006~0012는 다른 작업 브랜치 번호)
+        assert migrate(conn) == ["0001", "0002", "0003", "0005", "0013"]
         assert migrate(conn) == []
         assert migrate(conn) == []
         assert tables(conn, schema) == EXPECTED_TABLES
