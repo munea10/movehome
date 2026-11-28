@@ -3,9 +3,11 @@
 // - 서버가 인증을 확인해 준 응답(authenticated: true)일 때만 로그인 상태가 된다. 접근 거부(401·403)는 로그인·접근 거부 화면으로 돌린다.
 // - 로그인 상태와 갱신 기록은 메모리에만 두고 URL·localStorage·sessionStorage·콘솔에 남기지 않는다. 공통 세션(30분 미사용)에 등록되어 만료되면 지운다.
 // - 갱신 작업은 한 번에 하나만 실행한다(중복 실행 방지). 진행 상태는 서버 작업을 조회해 표시하며 자동 재요청(POST)은 하지 않는다.
-import { adminLogin, getAdminJob, startAdminJob, isAdminDataset } from '@/api/admin'
+// - CSRF 토큰은 로그인 응답에서 받아 이 모듈 변수(메모리)에만 두고, 상태 변경 요청 머리글로만 보낸다. 화면 상태·저장소에 넣지 않는다.
+// - 로그아웃·30분 미사용 만료 때 서버 로그아웃 API를 불러 서버 세션도 폐기한다(실패해도 화면 상태는 지운다).
+import { adminLogin, adminLogout, getAdminDatasets, getAdminFeedback, getAdminJob, startAdminJob, isAdminDataset } from '@/api/admin'
 import { ApiError, fallbackMessage } from '@/api/errors'
-import type { AdminDatasetId, AdminJob } from '@/api/types'
+import type { AdminDatasetId, AdminDatasetsResponse, AdminFeedbackSummary, AdminJob } from '@/api/types'
 import { checkSession, expireSession, registerSessionPart, touchSession, type SessionExpiry } from './session'
 
 export const POLL_INTERVAL_MS = 2000
@@ -28,13 +30,18 @@ type AdminState = {
   current: AdminJob | null
   /** 시작 실패·상태 확인 실패 */
   runError: ApiError | null
-  /** 이 화면에서 끝난 작업(최신순). 서버의 수집 이력 연동 전까지의 임시 기록이다. */
+  /** 이 화면에서 끝난 작업(최신순). 서버의 수집 이력은 overview의 lastJob을 본다. */
   history: readonly AdminJob[]
+  /** 서버의 데이터 종류별 수집 상태 */
+  overview: AdminDatasetsResponse | null
+  overviewError: ApiError | null
+  feedback: AdminFeedbackSummary | null
   revision: number
 }
 
 const initial = (revision: number, notice: AdminNotice = null): AdminState => ({
-  auth: 'signed-out', loginError: null, notice, dataset: null, phase: 'idle', current: null, runError: null, history: [], revision,
+  auth: 'signed-out', loginError: null, notice, dataset: null, phase: 'idle', current: null, runError: null, history: [],
+  overview: null, overviewError: null, feedback: null, revision,
 })
 
 let state = initial(0)
@@ -42,6 +49,8 @@ let controller: AbortController | null = null
 let pollTimer: ReturnType<typeof setTimeout> | undefined
 let startedAt = 0
 let failures = 0
+/** CSRF 토큰(메모리 전용) */
+let csrfToken: string | null = null
 const listeners = new Set<() => void>()
 
 export const getAdminState = () => state
@@ -66,11 +75,20 @@ function stopWork() {
 
 function reset(notice: AdminNotice = null) {
   stopWork()
+  csrfToken = null
   setState(initial(state.revision + 1, notice))
 }
 
+/** 서버 세션을 폐기하고(가능하면) 화면 상태를 지운다. */
+function signOutEverywhere(notice: AdminNotice = null) {
+  const token = csrfToken
+  const wasSignedIn = state.auth === 'signed-in'
+  reset(notice)
+  if (wasSignedIn) void adminLogout(token).catch(() => undefined)
+}
+
 const hasData = () => state.auth !== 'signed-out' || state.history.length > 0 || state.current !== null
-const unregister = registerSessionPart({ hasData, expire: (reason) => reset(reason) })
+const unregister = registerSessionPart({ hasData, expire: (reason) => signOutEverywhere(reason) })
 import.meta.hot?.dispose(unregister)
 
 /** 화면을 열 때 30분이 지났는지 확인한다. */
@@ -112,9 +130,11 @@ export function adminSignIn(username: string, password: string): boolean {
   touchSession()
   void (async () => {
     try {
-      await adminLogin(username, password, { signal: token.signal })
+      const response = await adminLogin(username, password, { signal: token.signal })
       if (controller !== token) return
+      csrfToken = response.csrfToken ?? null
       setState({ ...state, auth: 'signed-in', loginError: null })
+      void refreshOverview()
     } catch (error) {
       if (controller !== token) return
       if (error instanceof ApiError && (error.status === 403 || error.code === 'FORBIDDEN')) {
@@ -129,12 +149,30 @@ export function adminSignIn(username: string, password: string): boolean {
   return true
 }
 
-/** 화면의 로그인 상태와 갱신 기록을 지운다. 서버 세션 종료(로그아웃 API)는 합의 후 연동한다. */
+/** 서버 세션을 폐기하고 화면의 로그인 상태와 갱신 기록을 지운다. */
 export function adminSignOut() {
   if (checkSession()) return
-  reset()
+  signOutEverywhere()
   touchSession()
 }
+
+/** 서버의 데이터 종류별 상태와 피드백 집계를 다시 읽는다. 실패해도 갱신 실행 화면은 유지한다. */
+export async function refreshOverview() {
+  if (state.auth !== 'signed-in') return
+  const revision = state.revision
+  try {
+    const [overview, feedback] = await Promise.all([getAdminDatasets(), getAdminFeedback()])
+    if (revision !== state.revision || state.auth !== 'signed-in') return
+    setState({ ...state, overview, feedback, overviewError: null })
+  } catch (error) {
+    if (revision !== state.revision) return
+    if (handleAuthFailure(error)) return
+    setState({ ...state, overviewError: safeError(error) })
+  }
+}
+
+/** 서버가 실행할 수 없다고 알린 데이터 종류(상태를 읽기 전에는 막지 않는다. 서버도 다시 확인한다). */
+const blockedByServer = (dataset: AdminDatasetId) => state.overview?.items.find((item) => item.dataset === dataset)?.runnable === false
 
 /** 접근 거부 화면에서 로그인 화면으로 돌아간다. */
 export function leaveDenied() {
@@ -142,7 +180,7 @@ export function leaveDenied() {
 }
 
 export function selectDataset(dataset: AdminDatasetId) {
-  if (checkSession() || state.auth !== 'signed-in' || state.phase !== 'idle' || !isAdminDataset(dataset)) return
+  if (checkSession() || state.auth !== 'signed-in' || state.phase !== 'idle' || !isAdminDataset(dataset) || blockedByServer(dataset)) return
   setState({ ...state, dataset, runError: null })
   touchSession()
 }
@@ -150,12 +188,13 @@ export function selectDataset(dataset: AdminDatasetId) {
 function finish(job: AdminJob) {
   stopWork()
   setState({ ...state, phase: 'idle', current: null, runError: null, history: [job, ...state.history].slice(0, MAX_HISTORY) })
+  void refreshOverview()
 }
 
 /** 선택한 데이터 종류의 갱신을 시작한다. 이미 실행 중이면 시작하지 않는다. */
 export function runSelectedJob(): boolean {
   const dataset = state.dataset
-  if (checkSession() || state.auth !== 'signed-in' || state.phase !== 'idle' || !dataset) return false
+  if (checkSession() || state.auth !== 'signed-in' || state.phase !== 'idle' || !dataset || blockedByServer(dataset)) return false
   const token = new AbortController()
   controller = token
   startedAt = Date.now()
@@ -164,7 +203,7 @@ export function runSelectedJob(): boolean {
   touchSession()
   void (async () => {
     try {
-      const job = await startAdminJob(dataset, { signal: token.signal })
+      const job = await startAdminJob(dataset, csrfToken, { signal: token.signal })
       if (controller !== token) return
       controller = null
       if (job.status === 'succeeded' || job.status === 'failed') finish(job)

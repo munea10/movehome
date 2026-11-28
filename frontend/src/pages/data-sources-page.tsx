@@ -11,9 +11,13 @@ function SourceCard({ source, isMock }: { source: DataSource; isMock: boolean })
   const baseDate = formatBaseDate(source.baseDate)
   // 확인되지 않은 값은 만들지 않고 상태만 알린다.
   const pendingText = isMock ? '수집 전 · 연동 예정' : '확인된 정보 없음'
+  const tone = source.status === 'collected' ? 'bg-sky-100 text-brand' : source.status === 'not_collected' ? 'border border-line text-ink-muted' : 'bg-coral-50 text-coral-ink'
   return (
     <li className="rounded-card border border-line bg-white p-5 shadow-soft md:p-6">
-      <h3 className="text-lg font-bold leading-snug">{source.name}</h3>
+      <div className="flex flex-wrap items-start justify-between gap-2">
+        <h3 className="text-lg font-bold leading-snug">{source.name}</h3>
+        {source.statusLabel && <span className={`rounded-full px-2.5 py-0.5 text-xs font-semibold ${tone}`}>{source.statusLabel}</span>}
+      </div>
       <dl className="mt-4 space-y-3 text-sm leading-relaxed">
         <div>
           <dt className="font-semibold text-ink">제공 기관</dt>
@@ -33,6 +37,15 @@ function SourceCard({ source, isMock }: { source: DataSource; isMock: boolean })
             <dd className="mt-0.5 text-ink-muted">{baseDate ?? pendingText}</dd>
           </div>
         </div>
+        {source.status !== undefined && (
+          <div>
+            <dt className="font-semibold text-ink">마지막 성공 수집일</dt>
+            <dd className="mt-0.5 text-ink-muted">
+              {source.lastCollectedAt ? source.lastCollectedAt.replaceAll('-', '.') : '아직 수집하지 않았어요'}
+              {source.lastAttemptFailed && <span className="block text-coral-ink">최근 수집 시도가 실패해 이전 자료를 그대로 쓰고 있어요(기준일은 바꾸지 않았어요).</span>}
+            </dd>
+          </div>
+        )}
         <div>
           <dt className="font-semibold text-ink">원문 링크</dt>
           <dd className="mt-0.5 text-ink-muted">

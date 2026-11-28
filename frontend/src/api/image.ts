@@ -22,13 +22,35 @@ function isNotice(value: unknown): boolean {
     Array.isArray(items) && items.every(isText)
 }
 
-function isWaste(value: unknown): boolean {
+const isNullableText = (value: unknown) => value === null || isText(value)
+const WASTE_STATUSES = ['confirmed', 'needs_check', 'unavailable', 'unclassifiable']
+const WASTE_CATEGORIES = ['general', 'food', 'recyclable', 'temporary_bulk', 'unclassifiable']
+
+function isZone(value: unknown): boolean {
   if (!isRecord(value)) return false
-  const { itemName, district, method, days, time } = value
-  return [itemName, district, method].every(isText) && Array.isArray(days) && days.every(isText) && (time === null || isText(time))
+  const { managementArea, targetArea, method, daysRaw, days, time, timeRaw, place, uncollectedDays, baseDate } = value
+  return [managementArea, targetArea, method, daysRaw, time, timeRaw, place, uncollectedDays, baseDate].every(isNullableText) &&
+    Array.isArray(days) && days.every(isText)
 }
 
-function isValidImageResponse(body: unknown): boolean {
+function isWaste(value: unknown): boolean {
+  if (!isRecord(value)) return false
+  const { itemName, district, method, days, time, status } = value
+  if (![itemName, district].every(isText) || !Array.isArray(days) || !days.every(isText) || !isNullableText(time)) return false
+  // 상태가 없는 응답(Mock·이전 형식)은 배출 방법이 있어야 한다.
+  if (status === undefined) return isText(method)
+  if (!WASTE_STATUSES.includes(status as string) || !WASTE_CATEGORIES.includes(value.category as string)) return false
+  if (![value.place, value.exceptions, value.baseDate].every((v) => v === undefined || isNullableText(v))) return false
+  if (value.zones !== undefined && !(Array.isArray(value.zones) && value.zones.every(isZone))) return false
+  // 확정 안내만 배출 방법·요일·시간을 확정값으로 둔다. 그 밖의 상태는 관리구역별 원문 조건만 보여 준다.
+  return status === 'confirmed' ? isText(method) : method === null && days.length === 0 && time === null
+}
+
+/** 배출 규칙 자료가 없거나 분류하지 않은 물품은 출처 없이 안내만 한다. */
+const wasteWithoutSource = (waste: unknown) =>
+  isRecord(waste) && (waste.status === 'unavailable' || waste.status === 'unclassifiable')
+
+export function isValidImageResponse(body: unknown): boolean {
   const mock = isMockEnabledFor('image')
   if (!isRecord(body) || !isText(body.messageId) || typeof body.masked !== 'boolean') return false
   if (!(mock ? body.isMock === true : body.isMock === undefined || body.isMock === false)) return false
@@ -45,7 +67,7 @@ function isValidImageResponse(body: unknown): boolean {
   if (body.needsDistrict === true) return imageType === 'waste' && notice === null && waste === null && sources.length === 0
   // 그 밖의 유형은 링크가 있는 출처가 필요하다(Mock은 링크 없음 허용).
   return notice === null && (imageType === 'waste' ? isWaste(waste) : waste === undefined || waste === null) &&
-    sources.every((source) => isSource(source, mock)) && (mock || sources.length > 0)
+    sources.every((source) => isSource(source, mock)) && (mock || sources.length > 0 || wasteWithoutSource(waste))
 }
 
 /** image(필수), query·district(선택)를 담은 FormData를 보낸다. 분석 결과는 서버(현재는 Mock)가 만든다. */

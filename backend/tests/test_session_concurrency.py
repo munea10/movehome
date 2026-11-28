@@ -347,38 +347,32 @@ def test_reasons_are_distinguished(clock):
     ended, _ = small.create()
     small.delete(ended)
     assert (small.lookup(ended).status, small.lookup(ended).reason) == ("missing", "ended")
-    evicted, data = small.create()
+    # C6(3차): 정리는 빈 세션만. 생활 조건이 있는 세션은 새 빈 세션 때문에 지우지 않는다.
+    evicted, _ = small.create()  # 빈 세션
+    kept, data = small.create()
     data.conditions = {"x": 1}
-    small.create()
-    small.create()
+    small.create()  # 상한(2): 가장 오래된 빈 세션이 정리된다
     assert (small.lookup(evicted).status, small.lookup(evicted).reason) == ("expired", "evicted")
-    assert data.conditions is None  # 정리된 세션의 값도 메모리에서 지운다
+    assert small.lookup(kept).status == "active" and data.conditions == {"x": 1}
     assert small.lookup("A" * 43).reason is None
 
 
-def test_put_paused_while_session_is_evicted_is_rejected_without_false_success(clock, monkeypatch):
+def test_full_store_rejects_new_session_and_keeps_existing_conditions(clock):
+    """C6(3차): 두 자리가 모두 생활 조건 세션이면 새 빈 세션을 거부하고(503), 기존 조건은 그대로 둔다."""
     small = SessionStore(30 * 60, max_sessions=2, clock=clock)
-    gate = Gate()
-    original = LivingConditions.to_session
-    monkeypatch.setattr(LivingConditions, "to_session", lambda self: (gate.wait_here(), original(self))[1])
     with TestClient(create_app(make_settings(), sessions=small)) as c:
+        first = save(c)
         other = TestClient(c.app)
         other.portal = c.portal
-        token = save(c)
-        gate.arm()
-        result = start(lambda: raw(other, "PUT", URL, token, body=JEONSE))
-        assert gate.reached.wait(WAIT_S)
-        for _ in range(6):  # 세션과 그 기록까지 밀어낸다.
-            small.create()
-        assert small.lookup(token, touch=False).reason is None
-        gate.resume.set()
-        response = result()
-        # 명시적 종료로 보지 않더라도, 살아 있는 세션이 없으면 저장하지 않는다.
-        assert response.status_code == 401
-        assert not any(set_cookies(response).values())
-        fresh = begin(c, token)
-        assert raw(c, "PUT", URL, fresh, body=JEONSE).status_code == 204
-
+        second = save(other)
+        third = TestClient(c.app)
+        third.portal = c.portal
+        r = third.post("/api/session")
+        assert r.status_code == 503 and r.json()["code"] == "SERVICE_UNAVAILABLE" and not any(set_cookies(r).values())
+        assert small.lookup(first, touch=False).status == "active" and small.lookup(second, touch=False).status == "active"
+        assert raw(c, "GET", URL, first).json()["conditions"] is not None
+        clock.advance(30 * 60)  # 미사용 만료로 자리가 나면 다시 시작할 수 있다
+        assert third.post("/api/session").status_code == 204
 
 def test_put_started_after_expiry_crossing_an_explicit_end_is_rejected(client, put_client, store, clock, gate):
     token = save(client)

@@ -24,6 +24,46 @@ class Settings(BaseSettings):
     chroma_persist_dir: str | None = None
     chroma_collection: str = "movehome_documents"
 
+    # AI(COMP-12). 제공자·모델은 설정으로 바꾼다. 키는 로그·오류·응답에 출력하지 않는다.
+    groq_api_key: SecretStr | None = None
+    ai_base_url: str = "https://api.groq.com/openai/v1"
+    ai_text_model: str = "qwen/qwen3.8-27b"
+    ai_intent_model: str = "qwen/qwen3.8-27b"
+    # 모델이 지원하는 추론 설정. 빈 값이면 보내지 않는다(모델을 바꿀 때 조정).
+    ai_reasoning_effort: str | None = "none"
+    # Groq 콘솔의 Zero Data Retention을 켠 것을 사람이 확인했을 때만 true. 운영에서는 true가 아니면 AI 상담을 열지 않는다.
+    ai_zero_retention_confirmed: bool = False
+    # 로컬 임베딩 모델 위치(Git 제외)와 검색 기준
+    embedding_dir: str = ".local/models"
+    rag_top_k: int = Field(4, ge=1, le=8)
+    rag_min_score: float = Field(0.86, ge=0, le=1)
+    # 혜택 근거 검색(FR-010·011, AI-REQ-01·06). 정착 상담 색인과 다른 별도 컬렉션(이름이 movehome_benefits_로 시작)만 쓴다.
+    # 비어 있으면 혜택 질문은 기존 정형 조회만 한다. 운영 환경에서는 쓰지 않는다(상담 경로의 결함 C2·H7 미해결).
+    benefit_collection: str | None = None
+    benefit_min_score: float = Field(0.86, ge=0, le=1)
+    # 사진 분석(FR-012~014). 사람이 켜야 하며, 켜도 로컬 비식별화·제공자 ZDR이 확인되지 않으면 외부로 보내지 않는다(app/vision.py).
+    image_analysis_enabled: bool = False
+
+    # 관리자(NFR-007, FR-018). 기본 비활성. 켜도 CLI(create-admin)로 만든 활성 계정이 없으면 비활성으로 본다. 기본 계정·비밀번호 없음.
+    admin_enabled: bool = False
+    admin_session_idle_minutes: int = Field(30, ge=5, le=240)
+    admin_session_max_hours: int = Field(8, ge=1, le=24)
+    admin_max_failed_attempts: int = Field(5, ge=3, le=20)
+    admin_lock_minutes: int = Field(15, ge=1, le=24 * 60)
+    # 모든 아이디를 합친 로그인 실패 한도(10분). 넘으면 잠시 모든 로그인을 거절한다.
+    admin_global_failure_limit: int = Field(50, ge=5, le=10_000)
+
+    # 예약 수집(FR-018). 기본 비활성. 요일·시각·학기 날짜는 팀 합의 전 임시 정책(한국 시간).
+    scheduler_enabled: bool = False
+    scheduler_tick_s: int = Field(60, ge=10, le=3600)
+    scheduler_catchup_hours: int = Field(24, ge=1, le=24 * 7)
+    schedule_benefits: str = "mon 04:00"  # DATA-01 주 1회
+    schedule_rent: str = "2 05:00"  # DATA-02 월 1회(매월 2일)
+    schedule_schools: str = "03-10,09-10 03:00"  # DATA-05 학기별 1회
+
+    # 답변 ID 서명 키(FR-019). 비우면 프로세스마다 새로 만든다(재시작·다른 워커의 답변 ID는 피드백을 받지 않음).
+    feedback_signing_key: SecretStr | None = None
+
     # 공공데이터포털 일반 인증키(DATA-01 등 수집). 수집 명령에서만 쓰며 로그·오류·응답에 출력하지 않는다.
     data_go_kr_service_key: SecretStr | None = None
 
@@ -38,10 +78,15 @@ class Settings(BaseSettings):
     session_sweep_interval_s: int = Field(60, ge=1, le=3600)
     session_max_count: int = Field(10_000, ge=10)
 
-    @field_validator("data_go_kr_service_key")
+    @field_validator("data_go_kr_service_key", "groq_api_key", "feedback_signing_key")
     @classmethod
     def _blank_key(cls, value: SecretStr | None) -> SecretStr | None:
         return value if value and value.get_secret_value().strip() else None
+
+    @field_validator("ai_reasoning_effort")
+    @classmethod
+    def _blank_effort(cls, value: str | None) -> str | None:
+        return value.strip() or None if value else None
 
     @field_validator("cors_origins")
     @classmethod
@@ -57,6 +102,10 @@ class Settings(BaseSettings):
         if self.db_pool_min > self.db_pool_max:
             raise ValueError("DB_POOL_MIN은 DB_POOL_MAX 이하여야 합니다.")
         return self
+
+    @property
+    def ai_enabled(self) -> bool:
+        return self.groq_api_key is not None and (self.app_env != "production" or self.ai_zero_retention_confirmed)
 
     @property
     def allowed_origins(self) -> list[str]:

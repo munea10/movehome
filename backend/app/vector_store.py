@@ -22,6 +22,7 @@ logger = logging.getLogger("movehome.vector")
 _DIMENSION_ERROR = re.compile(r"expecting embedding with dimension of (\d+), got (\d+)")
 
 CITY_WIDE = "부산광역시"  # 부산시 전체 대상 문서의 지역 값
+NATIONWIDE = "전국"  # 중앙정부 보충 자료의 지역 값
 
 
 @dataclass(frozen=True)
@@ -36,6 +37,7 @@ class Chunk:
     region: str  # 구·군 이름 또는 CITY_WIDE
     category: str
     base_date: str | None = None  # ISO 날짜. 모르면 None
+    doc_version: str = ""  # 이 조각을 만든 문서 버전(rag_index.document_version). 비면 버전 정보가 없는 이전 색인
 
 
 @dataclass(frozen=True)
@@ -50,6 +52,7 @@ class SearchHit:
     category: str
     base_date: str | None
     score: float  # 코사인 유사도(1에 가까울수록 유사)
+    doc_version: str = ""
 
 
 class VectorStoreUnavailable(Exception):
@@ -70,11 +73,12 @@ def connect_chroma(*, host: str | None, port: int, persist_dir: str | None) -> c
 
 
 class VectorStore:
-    def __init__(self, client: chromadb.ClientAPI, collection: str, *, embedding_model: str | None = None):
+    def __init__(self, client: chromadb.ClientAPI, collection: str, *, embedding_model: str | None = None, create: bool = True):
         """embedding_model: 벡터를 만든 모델 이름(제공자·버전 포함). 컬렉션에 기록하고 다른 모델의 벡터가 섞이지 않게 한다."""
         self._client = client
         self._name = collection
         self._model = embedding_model
+        self._create = create  # False면 이미 있는 컬렉션만 연다(검색이 빈 컬렉션을 만들지 않게 한다).
         self._collection = None
         self._dimension: int | None = None
 
@@ -99,6 +103,8 @@ class VectorStore:
             # 이미 있으면 설정을 바꾸지 않고 그대로 연다.
             return self._client.get_collection(self._name, embedding_function=None)
         except NotFoundError:
+            if not self._create:
+                raise
             metadata = {"hnsw:space": "cosine"} | ({"embedding_model": self._model} if self._model else {})
             return self._client.get_or_create_collection(self._name, embedding_function=None, metadata=metadata)
 
@@ -153,6 +159,31 @@ class VectorStore:
     def delete_document(self, document_id: str) -> None:
         self._col().delete(where={"document_id": document_id})
 
+    def document_ids(self) -> set[str]:
+        return set(self.chunk_documents().values())
+
+    def chunk_documents(self) -> dict[str, str]:
+        """조각 ID → 문서 ID"""
+        return {chunk_id: meta["document_id"] for chunk_id, meta in self.chunk_metadata().items()}
+
+    def chunk_metadata(self) -> dict[str, dict]:
+        """조각 ID → 메타데이터"""
+        found = self._col().get(include=["metadatas"])
+        return dict(zip(found["ids"], found["metadatas"], strict=True))
+
+    def stored_chunks(self) -> dict[str, tuple[str, dict, list[float]]]:
+        """조각 ID → (저장된 본문, 메타데이터, 벡터). 무결성 확인용(실제로 저장된 값)."""
+        found = self._col().get(include=["documents", "metadatas", "embeddings"])
+        return {
+            chunk_id: (text, meta, [float(x) for x in vector])
+            for chunk_id, text, meta, vector in zip(found["ids"], found["documents"], found["metadatas"], found["embeddings"], strict=True)
+        }
+
+    def vectors_ok(self, dimension: int) -> bool:
+        """저장된 모든 벡터의 차원이 맞고 값이 유한한지"""
+        found = self._col().get(include=["embeddings"])
+        return all(len(v) == dimension and all(math.isfinite(float(x)) for x in v) for v in found["embeddings"])
+
     def count(self) -> int:
         return self._col().count()
 
@@ -176,7 +207,7 @@ class VectorStore:
             hits.append(SearchHit(
                 chunk_id=chunk_id, document_id=meta["document_id"], text=text, title=meta["title"], source_url=meta["source_url"],
                 provider=meta["provider"], region=meta["region"], category=meta["category"], base_date=meta.get("base_date") or None,
-                score=1.0 - float(distance),
+                score=1.0 - float(distance), doc_version=meta.get("doc_version") or "",
             ))
         return hits
 
@@ -187,6 +218,7 @@ def _metadata(c: Chunk) -> dict:
         "provider": c.provider, "region": c.region, "category": c.category,
         # upsert는 메타데이터를 합치므로 생략하면 이전 기준일이 남는다. 모르면 빈 값으로 덮어쓴다(읽을 때 None).
         "base_date": c.base_date or "",
+        "doc_version": c.doc_version,
     }
 
 
@@ -217,9 +249,10 @@ class RAGRetriever:
         self.top_k = top_k
         self.min_score = min_score
 
-    def retrieve(self, query: str, *, district: str | None = None, category: str | None = None) -> Retrieval:
+    def retrieve(self, query: str, *, district: str | None = None, districts: Sequence[str] = (), category: str | None = None) -> Retrieval:
         [vector] = self.embedder.embed([query])
-        # 구·군을 지정하면 그 구·군 문서와 부산시 전체 문서를 함께 찾는다.
-        regions = [district, CITY_WIDE] if district else None
+        named = [district] if district else list(districts)
+        # 구·군을 지정하면 그 구·군 문서와 부산시 전체·전국 공통 문서를 함께 찾는다.
+        regions = [*named, CITY_WIDE, NATIONWIDE] if named else None
         hits = self.store.search(vector, top_k=self.top_k, regions=regions, category=category)
         return Retrieval([h for h in hits if h.score >= self.min_score])

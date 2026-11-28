@@ -152,14 +152,29 @@ export type DataSource = {
   baseDate: string | null
   /** 원문(제공처) 링크. Mock에서만 null 허용 */
   url: string | null
+  /** 아래는 팀 합의 전 확장(실제 서버). 자료 확보 상태 */
+  status?: DataSourceStatus
+  statusLabel?: string
+  /** 마지막으로 성공한 수집일(ISO 날짜). 실패한 시도는 반영하지 않는다 */
+  lastCollectedAt?: string | null
+  /** 마지막 성공 뒤 수집 시도가 실패했는지(기존 자료 유지) */
+  lastAttemptFailed?: boolean
 }
+
+export type DataSourceStatus = 'collected' | 'not_collected' | 'internal_only' | 'disabled' | 'license_pending' | 'check_needed'
 
 export type DataSourceListResponse = MockMeta & { items: DataSource[] }
 
 // ── 상담 / 이미지 (FR-001~005, 012~014). 화면은 이후 단계에서 구현 ──
 export type Intent = 'settlement' | 'neighborhood' | 'benefit' | 'school' | 'other'
 
-export type ChatRequest = { query: string }
+/** history: 최근 대화(최대 5턴). 서버는 저장하지 않고 이번 요청에만 쓴다(FR-005, 팀 최종 합의 전). */
+export type ChatRequest = {
+  query: string
+  history?: { query: string; answer: string | null }[]
+  /** 서버가 이전 응답에서 준 대화 식별자(팀 합의 전 확장). 없으면 서버가 history를 쓰지 않는다. */
+  conversationId?: string
+}
 
 type GroundedAnswer = { noEvidence: false; answer: string; sources: Source[] }
 type NoEvidence = { noEvidence: true; answer: null; sources: [] }
@@ -179,7 +194,15 @@ type ChatIntentResult =
   | { intent: 'benefit'; result: Omit<BenefitListResponse, keyof MockMeta> }
   | { intent: 'school'; result: { schools: School[] } }
 
-export type ChatResponse = MockMeta & { messageId: string } & (
+export type ChatResponse = MockMeta & {
+  messageId: string
+  /** 이어지는 질문에 보낼 대화 식별자. 세션이 없으면 null(팀 합의 전 확장) */
+  conversationId?: string | null
+  /** 지역·조건이 서로 다르거나 여럿이라 확인이 필요한 항목(근거 없음 응답에만, 팀 합의 전 확장) */
+  clarify?: 'district' | 'ageGroup' | 'householdType'
+  /** 조건은 갖췄지만 질문 주제에 맞는 공공 자료 근거가 없음(근거 없음 응답에만, 팀 합의 전 확장) */
+  noEvidenceReason?: 'no_source'
+} & (
   | (GroundedAnswer & ChatIntentResult)
   | (NoEvidence & { intent: Intent; result: null })
 )
@@ -192,14 +215,52 @@ export type NoticeSummary = {
   items: string[]
 }
 
+/**
+ * 배출 안내 상태(FR-014, 팀 합의 전 확장)
+ * - confirmed: 그 구·군의 관리구역 1곳 규칙을 원문 그대로 확정해 안내
+ * - needs_check: 관리구역이 여럿이거나 원문 조건을 확정할 수 없어 관리구역별 원문 조건만 보여 줌(확정 안내 아님)
+ * - unavailable: 배출 규칙 자료 없음(DATA-04 미연동 포함)
+ * - unclassifiable: 대형폐기물·위험물·판단 불가 등 생활쓰레기로 분류하지 않은 물품
+ */
+export type WasteStatus = 'confirmed' | 'needs_check' | 'unavailable' | 'unclassifiable'
+export type WasteCategory = 'general' | 'food' | 'recyclable' | 'temporary_bulk' | 'unclassifiable'
+
+/** 관리구역별 원문 조건. 값이 없으면 null(미확인) */
+export type WasteZone = {
+  managementArea: string | null
+  targetArea: string | null
+  method: string | null
+  daysRaw: string | null
+  /** 원문 요일을 확실히 해석한 경우만. 아니면 빈 배열 */
+  days: string[]
+  time: string | null
+  timeRaw: string | null
+  place: string | null
+  uncollectedDays: string | null
+  baseDate: string | null
+}
+
 export type WasteGuide = {
   itemName: string
   district: Code
-  method: string
+  /** 확정 안내(confirmed)일 때만 값이 있다. 아니면 null */
+  method: string | null
   /** 배출 요일. 확인하지 못했으면 빈 배열 */
   days: string[]
   /** 배출 시간. 확인하지 못했으면 null */
   time: string | null
+  /** 아래는 팀 합의 전 확장(실제 서버 응답). Mock은 생략할 수 있다. */
+  status?: WasteStatus
+  category?: WasteCategory
+  categoryLabel?: string
+  place?: string | null
+  /** 미수거일 등 예외 조건 원문 */
+  exceptions?: string | null
+  /** 원천 기준일 */
+  baseDate?: string | null
+  zones?: WasteZone[]
+  /** 분류 불가 사유 */
+  reason?: string
 }
 
 export type ImageChatResponse = MockMeta & {
@@ -230,7 +291,45 @@ export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schoo
 export type AdminLoginRequest = { username: string; password: string }
 
 /** 인증 결과. 세션(쿠키)은 서버가 관리하고 프론트는 비밀번호·토큰을 저장하지 않는다. */
-export type AdminLoginResponse = MockMeta & { authenticated: true }
+export type AdminLoginResponse = MockMeta & {
+  authenticated: true
+  /** 상태 변경 요청 머리글(X-MoveHome-Admin-CSRF)에 쓰는 값. 메모리에만 두고 저장하지 않는다(실제 서버, 팀 합의 전 확장) */
+  csrfToken?: string
+  expiresAt?: string
+}
+
+/** 데이터 종류별 수집 상태(GET /api/admin/datasets, 팀 합의 전 제안) */
+export type AdminDatasetState = {
+  dataset: AdminDatasetId
+  dataId: string
+  name: string
+  kind: 'structured' | 'document'
+  cycle: string
+  runnable: boolean
+  unavailableReason: string | null
+  unavailableText: string | null
+  status: AdminJobStatus | 'never'
+  lastJob: AdminJob | null
+  lastSuccessAt: string | null
+  lastProcessedCount: number | null
+  sourceBaseDate: string | null
+  sourceCollectedAt: string | null
+  schedule: {
+    automatic: boolean
+    enabled: boolean
+    policy: string
+    nextRunAt: string | null
+    lastRun: { slot: string; outcome: 'started' | 'skipped'; skipCode: string | null } | null
+  }
+}
+export type AdminDatasetsResponse = MockMeta & { items: AdminDatasetState[]; schedulerEnabled: boolean }
+
+/** 답변 피드백 집계(개인 식별 정보 없음) */
+export type AdminFeedbackSummary = MockMeta & {
+  helpful: number
+  notHelpful: number
+  byKind: { kind: string; helpful: number; notHelpful: number }[]
+}
 
 export type AdminJobStatus = 'queued' | 'running' | 'succeeded' | 'failed'
 

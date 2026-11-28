@@ -96,3 +96,13 @@ def db_conn(pg_schema):
     with psycopg.connect(url, autocommit=True, row_factory=dict_row) as conn:
         migrate(conn)
         yield conn
+
+
+def release_chroma() -> None:
+    """내장 ChromaDB는 경로마다 프로세스 전역 클라이언트(SQLite·HNSW writer)를 캐시에 둔다. 테스트마다 새 임시 경로를 쓰므로
+    끝날 때 캐시를 비워 writer·파일 핸들이 다음 테스트까지 남지 않게 한다(D-1: HNSW writer 오류 조사)."""
+    import gc
+
+    from chromadb.api.shared_system_client import SharedSystemClient
+    SharedSystemClient.clear_system_cache()
+    gc.collect()

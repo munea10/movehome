@@ -8,7 +8,7 @@
 // - 종료 코드: 모든 확인과 정리가 성공하면 0, 하나라도 실패하면 1.
 import assert from 'node:assert/strict'
 import { spawn, spawnSync } from 'node:child_process'
-import { existsSync, mkdtempSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import http from 'node:http'
 import { tmpdir } from 'node:os'
@@ -92,11 +92,11 @@ function ping(url) {
 }
 const up = (url) => until(async () => (await ping(url)) < 500, url, 40_000)
 
-function startBackend(port, origins, idleMinutes = 30) {
-  const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'DEBUG', CORS_ORIGINS: origins, SESSION_IDLE_MINUTES: String(idleMinutes), PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1' }
-  for (const name of ['DATABASE_URL', 'CHROMA_HOST', 'CHROMA_PERSIST_DIR']) delete env[name]
+function startBackend(port, origins, idleMinutes = 30, { factory = 'app.main:create_app', extra = {} } = {}) {
+  const env = { ...process.env, APP_ENV: 'test', LOG_LEVEL: 'DEBUG', CORS_ORIGINS: origins, SESSION_IDLE_MINUTES: String(idleMinutes), PYTHONUTF8: '1', PYTHONDONTWRITEBYTECODE: '1', ...extra }
+  for (const name of ['DATABASE_URL', 'CHROMA_HOST', 'CHROMA_PERSIST_DIR', 'GROQ_API_KEY']) delete env[name]
   // 작업 폴더에 .env가 없으므로 비밀 값을 읽지 않는다.
-  return launch(PYTHON, ['-m', 'uvicorn', 'app.main:create_app', '--factory', '--host', '127.0.0.1', '--port', String(port), '--workers', '1', '--app-dir', join(ROOT, 'backend')], { cwd: temp, env })
+  return launch(PYTHON, ['-m', 'uvicorn', factory, '--factory', '--host', '127.0.0.1', '--port', String(port), '--workers', '1', '--app-dir', join(ROOT, 'backend')], { cwd: temp, env })
 }
 
 const caches = []
@@ -119,6 +119,8 @@ class Proxy {
     proxy.target = target
     proxy.holds = []
     proxy.log = []
+    proxy.revokes = []
+    proxy.stripRevoke = false
     proxy.server = http.createServer((req, res) => proxy.handle(req, res).catch(() => res.destroy()))
     await new Promise((done, fail) => {
       proxy.server.once('error', fail)
@@ -130,6 +132,7 @@ class Proxy {
   /**
    * 다음 method+path 요청 하나를 붙잡는다.
    * stage 'request': 브라우저가 보냈지만 서버에는 아직 도착하지 않음 / 'response': 서버가 처리했지만 브라우저에는 아직 도착하지 않음
+   * 'fail': 서버에 보내지 않고, release() 뒤 503 SERVICE_UNAVAILABLE로 답한다(서버 장애)
    * arrived: 붙잡힘, release(): 이어서 보냄, done: {status, setCookie} 브라우저까지 전달됨(또는 브라우저가 이미 취소함)
    */
   hold(method, path, stage) {
@@ -147,11 +150,33 @@ class Proxy {
     const chunks = []
     for await (const chunk of req) chunks.push(chunk)
     this.log.push(`${req.method} ${path}`)
+    if (req.headers['x-movehome-start-revoke']) this.revokes.push(`${req.method} ${path}`)
+    if (this.stripRevoke) {
+      // 대조군(수정 전 동작): 세션 시작 무효화(C2 4차)를 서버에 전하지 않는다.
+      delete req.headers['x-movehome-start-revoke']
+      if (req.method === 'DELETE' && path === '/api/session/starts') {
+        const cors = req.headers.origin ? { 'access-control-allow-origin': req.headers.origin, 'access-control-allow-credentials': 'true', vary: 'Origin' } : {}
+        res.writeHead(204, cors)
+        res.end()
+        return
+      }
+    }
     const hold = this.holds.find((h) => h.method === req.method && h.path === path)
     if (hold) this.holds.splice(this.holds.indexOf(hold), 1)
     if (hold?.stage === 'request') {
       hold.arrive()
       await hold.gate
+    }
+    if (hold?.stage === 'fail') {
+      hold.arrive()
+      await hold.gate
+      if (!res.destroyed) {
+        const cors = req.headers.origin ? { 'access-control-allow-origin': req.headers.origin, 'access-control-allow-credentials': 'true', vary: 'Origin' } : {}
+        res.writeHead(503, { 'content-type': 'application/json', ...cors })
+        res.end(JSON.stringify({ code: 'SERVICE_UNAVAILABLE', message: '', retryable: true }))
+      }
+      hold.finish({ status: 503, setCookie: [], canceled: res.destroyed })
+      return
     }
     // 브라우저가 그 사이 취소했더라도 이미 네트워크에 나간 요청은 서버에 도착한다.
     const answer = await this.forward(req, Buffer.concat(chunks))
@@ -237,7 +262,7 @@ class Cdp {
 let browser
 
 class Tab {
-  static async open(context, url) {
+  static async open(context, url, { noLocks = false } = {}) {
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context })
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true })
     const tab = new Tab()
@@ -250,6 +275,8 @@ class Tab {
     }
     browser.listeners.add(tab.listener)
     for (const domain of ['Page', 'Runtime', 'Network']) await tab.send(`${domain}.enable`)
+    // Web Locks가 없는 브라우저를 흉내 낸다(앱 코드보다 먼저 실행).
+    if (noLocks) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { Object.defineProperty(Navigator.prototype, 'locks', { get() { return undefined } }) } catch (e) {}" })
     if (url) await tab.go(url)
     return tab
   }
@@ -285,6 +312,12 @@ class Tab {
     await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`)
     await this.send('Input.insertText', { text })
     await until(async () => (await this.value(selector)) === text, `입력 ${selector}`)
+  }
+  /** 지금 내용을 전체 선택한 뒤 실제 입력으로 바꾼다(한 번도 비우지 않고 고침) */
+  async replace(selector, text) {
+    await this.eval(`(() => { const el = document.querySelector(${JSON.stringify(selector)}); el.focus(); el.select() })()`)
+    await this.send('Input.insertText', { text })
+    await until(async () => (await this.value(selector)) === text, `고침 ${selector}`)
   }
   async press(key) {
     for (const type of ['keyDown', 'keyUp']) await this.send('Input.dispatchKeyEvent', { type, key, code: key, windowsVirtualKeyCode: 13, text: type === 'keyDown' ? '\r' : undefined })
@@ -334,11 +367,16 @@ async function record(group, name, run) {
   }
 }
 
+// 최소 구성 실행(메모리 부족 장비): 그룹을 쉼표로 여럿 고를 수 있고(E2E 그룹 인자), E2E_MATCH(정규식)로 이름을 더 좁힌다.
+const groups = only ? only.split(',') : null
+const match = process.env.E2E_MATCH ? new RegExp(process.env.E2E_MATCH) : null
+
 async function check(group, name, run, context) {
-  if (only && only !== group) return
+  if (groups && !groups.includes(group)) return
+  if (match && !match.test(name)) return
   const own = context ?? await newContext()
   const tabs = []
-  const open = async (url) => { const tab = await Tab.open(own, url); tabs.push(tab); return tab }
+  const open = async (url, options) => { const tab = await Tab.open(own, url, options); tabs.push(tab); return tab }
   await record(group, name, async () => {
     await run(open)
     for (const tab of tabs) {
@@ -357,6 +395,8 @@ const MIXED = 'http://localhost:5191'
 const MOCK = 'http://localhost:5192'
 const SHORT = 'http://localhost:5193'
 const MIXED_SHORT = 'http://localhost:5194'
+const AI = 'http://localhost:5195' // 실제 백엔드 + 느린 가짜 AI(tests/e2e_app.py)
+const API_AI = 'http://localhost:8014'
 let proxies = []
 let proxy
 let proxyShort
@@ -455,7 +495,9 @@ async function realChecks() {
     assert.equal(await c.serverWork(API), '합성새역')
     assert.equal((await c.cookies()).length, 1)
   })
-  await check('real', 'B1 종료 전에 보낸 세션 시작이 늦게 도착해도 새 세션의 조건을 가리지 않는다', async (open) => {
+  // C2(2026-11-27)로 바뀐 점: 세션 시작과 종료는 브라우저 안에서 한 번에 하나씩(Web Locks) 한다.
+  // 그래서 시작 요청이 멈춰 있는 동안에는 종료를 보내지 않고 기다린다(이전에는 종료가 먼저 끝난 뒤 늦은 시작이 도착할 수 있었다).
+  await check('real', 'B1·C2 멈춘 세션 시작이 끝날 때까지 종료를 보내지 않고, 끝난 뒤의 새 세션에 이전 조건이 섞이지 않는다', async (open) => {
     const a = await open(`${REAL}/conditions`)
     await a.save()
     const b = await open(`${REAL}/conditions`)
@@ -463,23 +505,28 @@ async function realChecks() {
     const post = proxy.hold('POST', SESSION, 'request')
     await b.startSave({ ...DRAFT, workLocation: '합성늦은역' })
     await post.arrived
+    const deletes = proxy.log.filter((l) => l === `DELETE ${SESSION}`).length
     await a.startEnd()
-    await a.ended()
-    const c = await open(`${REAL}/conditions`)
-    await c.save({ ...DRAFT, workLocation: '합성새역' })
-    const puts = proxy.log.filter((l) => l === `PUT ${CONDITIONS}`).length
+    await sleep(500)
+    assert.equal(proxy.log.filter((l) => l === `DELETE ${SESSION}`).length, deletes, '시작 요청이 끝나기 전에는 종료를 보내지 않는다')
     post.release()
     assert.equal((await post.done).status, 204)
+    await a.ended()
     await until(async () => !(await b.state()).saving, '저장 정리')
+    assert.equal(await a.serverWork(API), null, '종료 뒤 서버에 조건이 남지 않는다')
+    const c = await open(`${REAL}/conditions`)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
     assert.equal(await c.serverWork(API), '합성새역')
-    assert.equal(proxy.log.filter((l) => l === `PUT ${CONDITIONS}`).length, puts, '이전 조건을 다시 보내지 않음')
-    await assertCleared(b, '이전 탭')
+    assert.notEqual((await b.state()).saved, '합성늦은역', '이전 탭이 이전 조건을 되살리지 않는다')
     await c.save({ ...DRAFT, workLocation: '합성다음역' })
     assert.equal(await c.serverWork(API), '합성다음역')
+    assert.equal((await c.cookies()).length, 1)
   })
 
   // ── B2: 이전 응답의 Set-Cookie가 새 세션 뒤에 도착 ──
-  await check('real', 'B2 늦은 DELETE 204 응답이 새 세션의 쿠키·조건·화면을 지우지 않는다', async (open) => {
+  // C2·C5(2026-11-27)로 바뀐 점: 종료 응답이 오기 전에는 같은 브라우저에서 새 세션을 시작하지 않는다(시작이 기다린다).
+  // 종료 응답이 늦어도, 그 뒤 시작한 새 세션의 쿠키·조건·화면은 그대로다.
+  await check('real', 'B2·C2 늦은 DELETE 응답 뒤에 시작한 새 세션의 쿠키·조건·화면이 그대로다', async (open) => {
     const a = await open(`${REAL}/conditions`)
     await a.save()
     const [old] = await a.cookies()
@@ -487,38 +534,40 @@ async function realChecks() {
     const end = proxy.hold('DELETE', SESSION, 'response')
     await a.startEnd()
     assert.equal(await end.arrived, 204)
-    await c.save({ ...DRAFT, workLocation: '합성새역' })
-    assert.equal(await c.serverWork(API), '합성새역')
-    const fresh = (await c.cookies()).find((k) => k.value !== old.value)
+    await c.startSave({ ...DRAFT, workLocation: '합성새역' })
+    await sleep(500)
+    assert.equal(proxy.log.filter((l) => l === `PUT ${CONDITIONS}`).length > 0 && (await c.state()).saved === '합성새역', false, '종료가 끝나기 전에는 새 세션에 저장하지 않는다')
     end.release()
     const { setCookie, canceled } = await end.done
     assert.equal(canceled, false, '응답이 실제로 브라우저에 도착함')
     assert.ok(setCookie.some((k) => k.startsWith(`${old.name}=`) && /Max-Age=0/i.test(k)), '이전 쿠키 삭제가 실제로 실려 있음')
-    await a.ended() // 종료 확인 알림까지 다른 탭에 전달된다.
+    await a.ended()
+    await until(async () => (await c.state()).saved === '합성새역', '종료 뒤 새 세션에 저장')
     await until(async () => (await c.cookies()).every((k) => k.name !== old.name), '이전 쿠키 삭제 적용')
-    assert.deepEqual((await c.cookies()).map((k) => [k.name, k.value]), [[fresh.name, fresh.value]])
+    assert.equal((await c.cookies()).length, 1)
     assert.equal(await c.serverWork(API), '합성새역')
     await sleep(500) // 늦은 알림이 화면을 지우는지 볼 시간
     assert.equal((await c.state()).saved, '합성새역')
     await c.go(`${REAL}/conditions`)
     await until(async () => (await c.state()).saved === '합성새역', '새로고침 복원')
   })
-  await check('real', 'B2 늦은 세션 시작 응답(Set-Cookie)이 새 세션을 덮어쓰지 않는다', async (open) => {
+  await check('real', 'B2·C2 늦은 세션 시작 응답(Set-Cookie)이 끝난 뒤에야 종료하고, 그 뒤의 새 세션은 하나다', async (open) => {
     const b = await open(`${REAL}/conditions`)
     const post = proxy.hold('POST', SESSION, 'response')
     await b.startSave({ ...DRAFT, workLocation: '합성늦은역' })
     await post.arrived
     const a = await open(`${REAL}/`)
-    await a.startEnd() // 다른 탭의 종료: 시작 응답을 기다리던 저장은 버려진다.
-    await a.ended()
-    const c = await open(`${REAL}/conditions`)
-    await c.save({ ...DRAFT, workLocation: '합성새역' })
+    await a.startEnd() // 다른 탭의 종료: 시작 응답이 끝날 때까지 기다린다.
     post.release()
     const { setCookie, canceled } = await post.done
     assert.ok(!canceled && setCookie.length > 0, '늦은 Set-Cookie가 실제로 도착함')
+    await a.ended()
     await until(async () => !(await b.state()).saving, '저장 정리')
+    assert.equal((await a.cookies()).length, 0, '종료가 늦게 받은 쿠키까지 지운다(살아남는 세션 없음)')
+    const c = await open(`${REAL}/conditions`)
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
     assert.equal(await c.serverWork(API), '합성새역')
-    await assertCleared(b, '이전 탭')
+    assert.equal((await c.cookies()).length, 1)
     await c.go(`${REAL}/conditions`)
     await until(async () => (await c.state()).saved === '합성새역', '새로고침 복원')
   })
@@ -619,6 +668,211 @@ async function realChecks() {
       await b.startEnd()
       await b.ended()
     }
+  })
+  await check('real', 'C2 쿠키 없는 세 탭이 동시에 저장해도 서버 세션·쿠키는 하나다(실제 Web Locks)', async (open) => {
+    const tabs = [await open(`${REAL}/conditions`), await open(`${REAL}/conditions`), await open(`${REAL}/conditions`)]
+    const posts = proxy.log.filter((l) => l === `POST ${SESSION}`).length
+    await Promise.all(tabs.map((tab, i) => tab.startSave({ ...DRAFT, workLocation: `합성동시${i}역` })))
+    for (const tab of tabs) await until(async () => !(await tab.state()).saving, '저장 끝')
+    assert.equal((await tabs[0].cookies()).length, 1, '세션 쿠키 하나')
+    assert.ok(proxy.log.filter((l) => l === `POST ${SESSION}`).length - posts >= 3, '탭마다 시작을 확인했다(같은 세션을 받음)')
+    assert.equal(await tabs[0].endSession?.() ?? true, true)
+  })
+  await check('real', 'B6 화면의 내 정보 모두 지우기: 서버·다른 탭·쿠키를 지운다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/conditions`)
+    await until(async () => (await b.state()).saved !== null, '다른 탭 복원')
+    await a.eval(`[...document.querySelectorAll('button')].find((el) => el.textContent.includes('내 정보 모두 지우기')).click()`)
+    await until(async () => (await a.text()).includes('모두 지웠어요'), '완료 안내')
+    await until(async () => (await b.state()).saved === null, '다른 탭도 비움')
+    assert.equal((await a.cookies()).length, 0)
+    assert.equal(await a.serverWork(API), null)
+  })
+  await check('real', 'C2 Web Locks 없이 세 탭이 지연된 세션 시작으로 동시에 저장해도 쿠키·세션이 하나로 모이고 마지막 조건이 남는다', async (open) => {
+    const tabs = [await open(`${REAL}/conditions`, { noLocks: true }), await open(`${REAL}/conditions`, { noLocks: true }), await open(`${REAL}/conditions`, { noLocks: true })]
+    assert.equal(await tabs[0].eval('navigator.locks === undefined'), true, 'Web Locks 비활성')
+    const holds = tabs.map(() => proxy.hold('POST', SESSION, 'response'))
+    await Promise.all(tabs.map((tab, i) => tab.startSave({ ...DRAFT, workLocation: `합성동시${i}역` })))
+    await Promise.all(holds.map((h) => h.arrived))
+    for (const h of [...holds].reverse()) { h.release(); await h.done } // 생성 응답 순서를 바꾼다
+    for (const tab of tabs) await until(async () => !(await tab.state()).saving, '저장 끝')
+    for (const [i, tab] of tabs.entries()) await tab.save({ ...DRAFT, workLocation: `합성병합${i}역` })
+    assert.equal((await tabs[0].cookies()).length, 1, '중복 세션 쿠키가 하나로 모인다')
+    assert.equal(await tabs[0].serverWork(API), '합성병합2역')
+  })
+  await check('real', 'C7 종료 시작(ending) 뒤 묶이지 않은 탭: 이전 초안을 고친 것은 지우고, 비운 뒤 새로 쓴 초안과 빈 탭에 새로 쓴 초안은 남긴다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    // 홈 화면은 요청을 보내지 않아 세션에 묶이지 않는다(Codex 재현의 '묶이지 않은 탭').
+    const [edit, clear, fresh] = [await open(`${REAL}/`), await open(`${REAL}/`), await open(`${REAL}/`)]
+    for (const tab of [edit, clear, fresh]) assert.equal(await tab.lib('session', '(m) => m.currentSession()'), null, '묶이지 않은 탭')
+    await edit.type('textarea', '합성 전화 010-0000-0000 이전 초안')
+    await clear.type('textarea', '합성 이전 초안 둘')
+    const del = proxy.hold('DELETE', SESSION, 'response')
+    await a.startEnd()
+    assert.equal(await del.arrived, 204) // 서버는 종료했고 응답만 멈춰 있다(ending 알림은 이미 갔다)
+    await sleep(300)
+    await edit.replace('textarea', '연락 010-0000-0000 고친 초안') // 앞뒤를 모두 고쳤지만 비운 적 없음 → 이전 입력
+    await clear.replace('textarea', '')
+    await clear.type('textarea', '합성 비운 뒤 새 초안')
+    await fresh.type('textarea', '합성 종료 뒤 새 초안')
+    del.release()
+    await a.ended()
+    await until(async () => (await edit.value('textarea')) === '', '고친 이전 초안 삭제')
+    await sleep(500)
+    assert.equal(await clear.value('textarea'), '합성 비운 뒤 새 초안', '비운 뒤 새로 쓴 초안은 남는다')
+    assert.equal(await fresh.value('textarea'), '합성 종료 뒤 새 초안', '종료 시작 뒤 새로 쓴 독립 초안은 남는다')
+    assert.ok(!(await edit.text()).includes('010-0000-0000'), '이전 번호가 화면에 남지 않는다')
+    assert.deepEqual(await a.cookies(), [])
+  })
+  await check('real', 'C7 종료가 실패하면 ending 뒤에 고친 초안도 지우지 않는다', async (open) => {
+    const a = await open(`${REAL}/conditions`)
+    await a.save()
+    const b = await open(`${REAL}/`)
+    await b.type('textarea', '합성 남을 초안')
+    const del = proxy.hold('DELETE', SESSION, 'fail')
+    await a.startEnd()
+    await del.arrived
+    await sleep(300)
+    await b.replace('textarea', '합성 남을 초안 고침')
+    del.release()
+    assert.equal((await del.done).status, 503)
+    await until(async () => (await a.eval('window.__ended')) === false, '종료 실패 확인')
+    await sleep(500)
+    assert.equal(await b.value('textarea'), '합성 남을 초안 고침', '종료가 실패하면 지우지 않는다')
+    assert.equal(await a.serverWork(API), DRAFT.workLocation, '서버 세션도 그대로')
+    // 다시 종료하면(이번엔 성공) 실패 전 기준이 아니라 새 시작 기준으로 판단한다: 고친 초안은 그때 있던 입력이므로 지운다.
+    await a.startEnd()
+    await a.ended()
+    await until(async () => (await b.value('textarea')) === '', '재종료 때 삭제')
+  })
+  await check('real', 'C2 Web Locks 없이 종료 도중(서버는 끝냈고 응답 전) 다른 탭이 새 세션을 시작해도 새 세션의 조건·쿠키·화면이 남는다', async (open) => {
+    const a = await open(`${REAL}/conditions`, { noLocks: true })
+    await a.save()
+    const del = proxy.hold('DELETE', SESSION, 'response')
+    await a.startEnd()
+    assert.equal(await del.arrived, 204)
+    const n = await open(`${REAL}/conditions`, { noLocks: true })
+    assert.equal(await n.eval('navigator.locks === undefined'), true, 'Web Locks 비활성')
+    await until(async () => ['done', 'error'].includes((await n.state()).restore), '새 탭 준비')
+    await n.save({ ...DRAFT, workLocation: '합성종료중새역' })
+    del.release()
+    await a.ended()
+    await sleep(500)
+    await assertCleared(a, '종료한 탭')
+    assert.equal((await n.state()).saved, '합성종료중새역', '새 세션 탭의 화면은 그대로')
+    assert.equal(await n.serverWork(API), '합성종료중새역', '새 세션의 조건은 서버에 남는다')
+    assert.equal((await n.cookies()).length, 1, '쿠키는 새 세션 하나')
+    assert.ok(!(await n.text()).includes(DRAFT.workLocation), '이전 세션 조건이 새 탭 화면에 섞이지 않는다')
+  })
+  // ── C2 4차(Codex 재현): 종료 전에 시작한 세션 시작의 응답(쿠키)이 종료 뒤에 도착 ──
+  // 1) Web Locks 비활성 2) 두 시작 중 하나의 응답 보류 3) 먼저 받은 세션에 저장 4) 종료 5) 보류한 응답·쿠키 도착
+  // 6) 종료 전 초안을 담은 PUT 7) GET. 수정 전: 6)이 204, 7)이 종료 전 초안을 돌려줬다.
+  const lateStartAfterEnd = async (open, { strip }) => {
+    proxy.stripRevoke = strip
+    try {
+      const a = await open(`${REAL}/conditions`, { noLocks: true })
+      const b = await open(`${REAL}/conditions`, { noLocks: true })
+      assert.equal(await b.eval('navigator.locks === undefined'), true, 'Web Locks 비활성')
+      for (const tab of [a, b]) await until(async () => ['done', 'error'].includes((await tab.state()).restore), '탭 준비')
+      const held = proxy.hold('POST', SESSION, 'response')
+      await b.startSave({ ...DRAFT, workLocation: '합성종료전초안역' })
+      assert.equal(await held.arrived, 204, '서버는 세션을 만들었고 응답(쿠키)만 보류')
+      await a.save()
+      await a.startEnd()
+      await a.ended()
+      held.release()
+      const { setCookie, canceled } = await held.done
+      assert.ok(!canceled && setCookie.length > 0, '늦은 Set-Cookie가 실제로 도착함')
+      await until(async () => !(await b.state()).saving, '저장 정리')
+      const late = { ...BODY, workLocation: '합성종료전초안역' }
+      const put = await b.api('PUT', API, CONDITIONS, late)
+      const got = await b.api('GET', API, CONDITIONS)
+      return { a, b, put, got }
+    } finally {
+      proxy.stripRevoke = false
+    }
+  }
+  await check('real', 'C2 4차 대조군: 시작 무효화를 서버에 전하지 않으면(수정 전 동작) 늦은 쿠키로 종료 전 초안이 저장·조회된다', async (open) => {
+    const { put, got } = await lateStartAfterEnd(open, { strip: true })
+    assert.equal(put.status, 204, '수정 전 재현: 종료 전 초안 PUT 성공')
+    assert.ok(got.body.includes('합성종료전초안역'), '수정 전 재현: GET이 종료 전 초안을 돌려줌')
+  })
+  await check('real', 'C2 4차 Web Locks 없이 종료 전에 시작한 세션 시작의 늦은 쿠키로 종료 전 초안을 저장·복원할 수 없고, 종료 뒤 새 세션은 정상이다', async (open) => {
+    const revokes = proxy.revokes.length
+    const { a, b, put, got } = await lateStartAfterEnd(open, { strip: false })
+    assert.ok(proxy.revokes.slice(revokes).includes(`DELETE ${SESSION}`), '종료 요청이 진행 중이던 다른 탭의 시작을 함께 무효화')
+    assert.equal(put.status, 401, '종료 전 초안 PUT 거부')
+    assert.equal(JSON.parse(put.body).code, 'SESSION_EXPIRED')
+    assert.ok(!got.body.includes('합성'), `종료 전 데이터가 조회되지 않음(${got.status})`)
+    await assertCleared(a, '종료한 탭')
+    await assertCleared(b, '늦은 시작 탭')
+    // 종료 뒤 명시적으로 시작한 정상 세션: 저장·새로고침 복원·쿠키 하나
+    const c = await open(`${REAL}/conditions`, { noLocks: true })
+    await until(async () => ['done', 'error'].includes((await c.state()).restore), '새 탭 준비')
+    await c.save({ ...DRAFT, workLocation: '합성종료뒤새역' })
+    assert.equal(await c.serverWork(API), '합성종료뒤새역')
+    assert.equal((await c.cookies()).length, 1, '살아 있는 쿠키는 새 세션 하나')
+    await b.go(`${REAL}/conditions`)
+    await until(async () => (await b.state()).saved === '합성종료뒤새역', '같은 브라우저의 다른 탭도 새 세션을 복원')
+  })
+  await check('real', 'C2 4차 Web Locks 없이 종료가 실패하면 진행 중이던 다른 탭의 시작을 무효화하지 않는다', async (open) => {
+    const from = proxy.log.length // 프록시 기록은 실행 전체가 함께 쓴다. 이 검사 뒤의 요청만 본다.
+    const a = await open(`${REAL}/conditions`, { noLocks: true })
+    await a.save()
+    const b = await open(`${REAL}/conditions`, { noLocks: true })
+    await until(async () => (await b.state()).saved === DRAFT.workLocation, '다른 탭 복원')
+    // 다른 탭의 시작이 진행 중(응답 보류)인 동안 종료가 실패한다.
+    const post = proxy.hold('POST', SESSION, 'response')
+    await b.startSave({ ...DRAFT, workLocation: '합성실패중저장역' })
+    await post.arrived
+    const del = proxy.hold('DELETE', SESSION, 'fail')
+    await a.startEnd()
+    await del.arrived
+    del.release()
+    assert.equal((await del.done).status, 503)
+    await until(async () => (await a.eval('window.__ended')) === false, '종료 실패 확인')
+    post.release()
+    await until(async () => (await b.state()).saved === '합성실패중저장역', '진행 중이던 저장이 그대로 성공')
+    assert.equal(await b.serverWork(API), '합성실패중저장역')
+    await sleep(300)
+    assert.ok(!proxy.log.slice(from).includes(`DELETE ${SESSION}/starts`), '종료가 실패했으면 시작 무효화를 보내지 않는다')
+    await b.save({ ...DRAFT, workLocation: '합성실패뒤저장역' })
+    assert.equal(await b.serverWork(API), '합성실패뒤저장역')
+  })
+  await check('ai', 'C2 4차 종료 뒤 새 상담은 새 세션으로 서버에 도착한다(늦은 시작 쿠키와 무관)', async (open) => {
+    const log = join(temp, 'ai-calls.jsonl')
+    const count = () => (existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0)
+    const tab = await open(`${AI}/chat`, { noLocks: true })
+    await tab.lib('conditions-store', `(m) => { m.updateDraft(${JSON.stringify(DRAFT)}); return m.saveConditions().ok }`)
+    await until(async () => (await tab.state()).saved === DRAFT.workLocation, '저장')
+    await tab.startEnd()
+    await tab.ended()
+    const before = count()
+    await tab.lib('chat-store', "(m) => m.askChat('합성 종료 뒤 새 질문입니다')")
+    await until(() => count() > before, '새 상담의 분류 호출이 서버에 도착')
+    await until(async () => (await tab.turns()).every((t) => t.status !== 'pending'), '상담 응답')
+    const turns = await tab.turns()
+    assert.equal(turns.length, 1, '새 상담이 만료로 지워지지 않는다')
+    assert.ok(turns[0].query.includes('종료 뒤 새 질문'))
+    const code = await tab.lib('chat-store', '(m) => m.getChatState().turns[0].error?.code ?? null')
+    assert.notEqual(code, 'SESSION_EXPIRED', '새 세션으로 처리된다')
+    assert.equal((await tab.cookies()).length, 1, '새 상담의 세션 쿠키 하나')
+  })
+  await check('ai', 'H3 첫 상담 응답 전에 새 대화를 누르면 서버 초기화가 가고, 생성 요청이 시작되지 않는다', async (open) => {
+    const log = join(temp, 'ai-calls.jsonl')
+    const before = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0
+    const tab = await open(`${AI}/chat`)
+    await tab.lib('chat-store', "(m) => m.askChat('합성 첫 질문입니다')")
+    await until(() => existsSync(log) && readFileSync(log, 'utf8').split('\n').filter(Boolean).length > before, '분류 호출 시작')
+    await tab.lib('chat-store', '(m) => m.resetChat()')
+    await until(() => tab.requests.includes('POST /api/chat/conversation/reset'), '서버 초기화 요청')
+    await sleep(4000) // 분류가 끝났을 시간 + 생성이 시작됐다면 기록될 시간
+    const events = readFileSync(log, 'utf8').split('\n').filter(Boolean).slice(before).map((l) => JSON.parse(l)).map((e) => `${e.purpose}:${e.event}`)
+    // 시험 앱은 검색 단계가 없어 생성까지 가지 못하므로, 분류 호출이 서버에서 실제로 취소됐는지를 함께 확인한다.
+    assert.deepEqual(events, ['intent:sent', 'intent:cancelled:cancelled'], '분류는 서버에서 취소되고 생성 호출은 시작되지 않는다')
+    assert.equal((await tab.turns()).length, 0, '화면도 비운다')
   })
   await check('real', 'DEBUG 서버 로그에 입력 값·임의 JSON 키·토큰이 없다', async (open) => {
     const a = await open(`${REAL}/conditions`)
@@ -724,7 +978,7 @@ async function mockChecks() {
 
 async function expiryChecks() {
   // 서버의 1분 미사용 만료를 실제로 기다린다. 여러 확인이 한 번의 대기를 함께 쓰도록 준비 → 대기 → 확인 순서로 실행한다.
-  if (only && only !== 'expiry') return
+  if (groups && !groups.includes('expiry')) return
   const contexts = []
   for (let i = 0; i < 7; i++) {
     const context = await newContext()
@@ -859,26 +1113,55 @@ async function expiryChecks() {
 async function main() {
   assert.ok(PYTHON, 'backend/.venv가 필요합니다.')
   assert.ok(CHROME, 'Chrome을 찾지 못했습니다. CHROME_PATH를 지정하세요.')
+  // 고른 그룹에 필요한 서버만 띄운다(그룹을 고르지 않으면 전부). 메모리가 적은 장비에서 집중 검증할 때 쓴다.
+  const want = (...names) => !groups || names.some((name) => groups.includes(name))
   proxy = await Proxy.start(8010, 8012)
   proxies.push(proxy)
   proxyShort = await Proxy.start(8011, 8013)
   proxies.push(proxyShort)
-  backend = startBackend(8012, [REAL, MIXED, MOCK].join(','))
-  startBackend(8013, [SHORT, MIXED_SHORT].join(','), 1)
-  startVite(5190, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API })
-  await up(REAL)
-  startVite(5193, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API_SHORT })
-  startVite(5191, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API })
-  startVite(5192, { VITE_USE_MOCK: 'true', VITE_API_BASE_URL: '' })
-  startVite(5194, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API_SHORT })
-  await Promise.all([MIXED, MOCK, SHORT, MIXED_SHORT, 'http://127.0.0.1:8012/api/health/live', 'http://127.0.0.1:8013/api/health/live'].map(up))
+  const health = []
+  if (want('real', 'mixed', 'mock')) {
+    backend = startBackend(8012, [REAL, MIXED, MOCK].join(','))
+    health.push('http://127.0.0.1:8012/api/health/live')
+  }
+  if (want('expiry')) {
+    startBackend(8013, [SHORT, MIXED_SHORT].join(','), 1)
+    health.push('http://127.0.0.1:8013/api/health/live')
+  }
+  // 백엔드가 먼저 준비된 뒤 Vite를 띄운다. 동시에 띄우면 Vite의 첫 의존성 준비와 백엔드 import가 CPU를 다투어
+  // 첫 실행에서 준비 시간 초과가 났다(D-1). 어느 쪽이 늦었는지 메시지로 구분한다.
+  if (want('ai')) {
+    startBackend(8014, AI, 30, { factory: 'tests.e2e_app:create', extra: { E2E_AI_LOG: join(temp, 'ai-calls.jsonl'), E2E_AI_DELAY_S: '3' } })
+    health.push('http://127.0.0.1:8014/api/health/live')
+  }
+  await Promise.all(health.map(up))
+  // Vite는 하나씩 띄워 준비된 뒤 다음을 띄운다(D-1). 6개를 동시에 띄우면 첫 의존성 준비가 겹쳐 node 합계가 1.2GB까지 올라,
+  // 8GB 장비에서 여유 메모리가 1~3MB로 떨어지고 초당 최대 19만 페이지를 교체하며 준비 단계가 20초 안에 끝나지 않았다(실측).
+  // 준비가 끝난 뒤의 node 합계는 약 200MB다. 제한 시간은 늘리지 않는다.
+  const origins = []
+  for (const [port, origin, env, group] of [
+    [5190, REAL, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API }, 'real'],
+    [5195, AI, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API_AI }, 'ai'],
+    [5193, SHORT, { VITE_USE_MOCK: 'false', VITE_API_BASE_URL: API_SHORT }, 'expiry'],
+    [5191, MIXED, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API }, 'mixed'],
+    [5192, MOCK, { VITE_USE_MOCK: 'true', VITE_API_BASE_URL: '' }, 'mock'],
+    [5194, MIXED_SHORT, { VITE_USE_MOCK: 'true', VITE_MOCK_DISABLE: 'session', VITE_API_BASE_URL: API_SHORT }, 'expiry'],
+  ]) {
+    if (!want(group)) continue
+    origins.push(origin)
+    startVite(port, env)
+    await up(origin)
+    // 첫 응답(index.html)은 의존성 준비 전에도 온다. 진입 모듈은 의존성 최적화가 끝나야 답하므로 여기까지 기다려 준비가 겹치지 않게 한다.
+    await up(`${origin}/src/main.tsx`)
+  }
+  await Promise.all(health.map(up))
   const chrome = launch(CHROME, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${join(temp, 'profile')}`, '--no-first-run', '--no-default-browser-check', '--disable-background-timer-throttling', '--disable-renderer-backgrounding', 'about:blank'])
   const endpoint = await until(() => /DevTools listening on (ws:\S+)/.exec(chrome.text)?.[1], 'Chrome 시작')
   browser = await Cdp.connect(endpoint)
   const { product } = await browser.send('Browser.getVersion')
   console.log(`${product} · 대상 ${ROOT === HERE ? '현재 작업 트리' : 'MOVEHOME_ROOT 사본'}`)
   // Vite의 첫 의존성 준비로 생기는 새로고침이 검증에 섞이지 않게 먼저 열어 둔다.
-  for (const origin of [REAL, MIXED, MOCK, SHORT, MIXED_SHORT]) {
+  for (const origin of origins) {
     const context = await newContext()
     const tab = await Tab.open(context, `${origin}/conditions`)
     await until(async () => ['done', 'error'].includes((await tab.state()).restore), `${origin} 준비`)
@@ -887,10 +1170,10 @@ async function main() {
     browser.listeners.delete(tab.listener)
     await closeContext(context)
   }
-  await realChecks()
-  await mixedChecks()
-  await mockChecks()
-  await expiryChecks()
+  if (want('real', 'ai')) await realChecks()
+  if (want('mixed')) await mixedChecks()
+  if (want('mock')) await mockChecks()
+  if (want('expiry')) await expiryChecks()
 }
 
 async function cleanup() {

@@ -14,7 +14,7 @@ logger = logging.getLogger("movehome.request")
 
 UNSAFE_METHODS = {"POST", "PUT", "PATCH", "DELETE"}
 JSON_BODY_LIMIT = 64 * 1024
-# 이미지 질의(FR-012: 10MB 이하)용 여유분. 실제 파일 검증은 이미지 기능 구현 시 별도로 한다.
+# 이미지 질의(FR-012: 10MB 이하)용 여유분. 실제 파일 검증은 app/image_input.py가 한다.
 MULTIPART_BODY_LIMIT = 11 * 1024 * 1024
 
 
@@ -123,3 +123,4 @@ def configure_logging(level: str) -> None:
     logging.getLogger("uvicorn.access").disabled = True
     # ChromaDB HTTP 클라이언트의 요청별 로그는 줄인다.
     logging.getLogger("httpx").setLevel(logging.WARNING)
+    logging.getLogger("httpx2").setLevel(logging.WARNING)

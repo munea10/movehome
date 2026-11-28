@@ -1,4 +1,4 @@
-import { apiPost, REQUEST_TIMEOUT_MS, type RequestOptions } from './client'
+import { apiPost, apiPostNoContent, REQUEST_TIMEOUT_MS, type RequestOptions } from './client'
 import { isMockEnabledFor } from './mock-config'
 import type { ChatRequest, ChatResponse, Source } from './types'
 
@@ -78,12 +78,21 @@ function hasValidIntentResult({ intent, noEvidence, result }: Record<string, unk
   }
 }
 
-function isValidChatResponse(body: unknown): boolean {
+export function isValidChatResponse(body: unknown): boolean {
   if (!isRecord(body) || !isString(body.messageId) || !body.messageId.trim()) return false
   const mockEnabled = isMockEnabledFor('chat')
   const validMode = mockEnabled ? body.isMock === true : body.isMock === undefined || body.isMock === false
-  return validMode && hasValidAnswer(body, mockEnabled) && hasValidIntentResult(body)
+  // 대화 식별자는 서버가 정한 형식만 받는다(없거나 null이면 이전 대화를 보내지 않는다).
+  const validConversation = body.conversationId === undefined || body.conversationId === null ||
+    (isString(body.conversationId) && /^[A-Za-z0-9_-]{16,64}$/.test(body.conversationId))
+  const validClarify = body.clarify === undefined || (body.noEvidence === true && ['district', 'ageGroup', 'householdType'].includes(String(body.clarify)))
+  const validReason = body.noEvidenceReason === undefined || (body.noEvidence === true && body.noEvidenceReason === 'no_source')
+  return validMode && validConversation && validClarify && validReason && hasValidAnswer(body, mockEnabled) && hasValidIntentResult(body)
 }
+
+/** 새 대화: 서버에서 이전 대화 맥락(해시)을 지우고 그 대화의 진행 중 요청을 취소한다(H3). */
+export const resetServerConversation = (conversationId: string, opts?: RequestOptions) =>
+  apiPostNoContent('/api/chat/conversation/reset', { conversationId }, opts)
 
 export const sendChat = (input: ChatRequest, opts?: RequestOptions) =>
   apiPost<ChatResponse>('/api/chat', input, {

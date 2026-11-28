@@ -1,3 +1,4 @@
+import { mockSessionId } from './session'
 import { delay, http, HttpResponse, type HttpHandler } from 'msw'
 import type { ApiErrorBody } from '@/api/errors'
 import type { ChatResponse, Intent, Source } from '@/api/types'
@@ -47,7 +48,7 @@ function buildResponse(query: string): ChatResponse {
 }
 
 const chat = http.post('*/api/chat', async ({ request }) => {
-  const body = (await request.json().catch(() => null)) as { query?: unknown } | null
+  const body = (await request.json().catch(() => null)) as { query?: unknown; conversationId?: unknown } | null
   const query = typeof body?.query === 'string' ? body.query : ''
   if (query.includes('지연시험')) await delay('infinite') // 프론트 요청 제한 시간 확인용
   await delay(700)
@@ -59,7 +60,11 @@ const chat = http.post('*/api/chat', async ({ request }) => {
     const err: ApiErrorBody = { code: 'AI_UNAVAILABLE', message: '개발용 Mock 오류 응답이에요.', retryable: true }
     return HttpResponse.json(err, { status: 503 })
   }
-  return HttpResponse.json(buildResponse(query))
+  // 실제 서버처럼 대화 식별자를 돌려준다(새 대화면 새로 만든다).
+  const conversationId = typeof body?.conversationId === 'string' ? body.conversationId : `mock_${crypto.randomUUID().replaceAll('-', '')}`
+  return HttpResponse.json({ ...buildResponse(query), conversationId }, { headers: { 'X-MoveHome-Session': mockSessionId() ?? '' } })
 })
 
-export const chatHandlers: HttpHandler[] = [chat]
+const reset = http.post('*/api/chat/conversation/reset', () => new HttpResponse(null, { status: 204, headers: { 'X-MoveHome-Session': mockSessionId() ?? '' } }))
+
+export const chatHandlers: HttpHandler[] = [chat, reset]
