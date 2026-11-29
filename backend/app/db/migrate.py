@@ -110,3 +110,19 @@ def main() -> int:
 
 if __name__ == "__main__":
     raise SystemExit(main())
+
+
+def schema_status(conn: psycopg.Connection, migrations: list[Migration] | None = None) -> dict:
+    """적용 상태(읽기만). status: ok | outdated(적용 안 된 파일 있음) | missing(마이그레이션 기록 없음) | mismatch(적용한 파일 내용이 바뀜)."""
+    migrations = load_migrations() if migrations is None else migrations
+    expected = migrations[-1].version if migrations else None
+    cur = conn.cursor(row_factory=tuple_row)
+    exists = cur.execute("SELECT to_regclass('schema_migrations')").fetchone()[0]
+    if not exists:
+        return {"status": "missing", "applied": None, "expected": expected}
+    applied = dict(cur.execute("SELECT version, checksum FROM schema_migrations").fetchall())
+    latest = max(applied) if applied else None
+    if any(applied.get(m.version) not in (None, m.checksum) for m in migrations):
+        return {"status": "mismatch", "applied": latest, "expected": expected}
+    pending = [m.version for m in migrations if m.version not in applied]
+    return {"status": "outdated" if pending else "ok", "applied": latest, "expected": expected, "pending": pending}

@@ -107,6 +107,21 @@ async def _schedule_forever(scheduler, interval_s: int) -> None:
         await asyncio.sleep(interval_s)
 
 
+def _log_schema(db) -> None:
+    """시작할 때 마이그레이션 적용 상태를 남긴다(값·버전만). 최신이 아니면 해당 기능은 SCHEMA_OUTDATED로 안내된다."""
+    if not db.configured:
+        return
+    from .db.migrate import schema_status
+    try:
+        with db.connection() as conn:
+            state = schema_status(conn)
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("schema_check_failed type=%s", type(exc).__name__)
+        return
+    if state["status"] != "ok":
+        logger.warning("schema_not_ready status=%s applied=%s expected=%s", state["status"], state["applied"], state["expected"])
+
+
 def create_app(settings: Settings | None = None, *, database: Database | None = None, sessions: SessionStore | None = None,
                ai_provider: TextProvider | None = None, embedder=None, image_provider=None, image_redactor=None,
                waste_rules=None, job_runners=None, job_blocked=None, local_ocr=None) -> FastAPI:
@@ -126,6 +141,7 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
         if parent_process() is not None:
             raise RuntimeError("In-memory session generations require one worker without reload")
         db.open()
+        _log_schema(db)
         sweeper = asyncio.create_task(_sweep_forever(store, settings.session_sweep_interval_s))
         # 예약 수집은 SCHEDULER_ENABLED=true일 때만 돈다(기본 비활성). 회차는 DB에서 한 프로세스만 차지한다.
         planner = asyncio.create_task(_schedule_forever(app.state.scheduler, settings.scheduler_tick_s)) if settings.scheduler_enabled else None

@@ -153,6 +153,11 @@ def test_database_pool_and_health_with_real_db(pg_schema, tmp_path):
 
     settings = make_settings(database_url=url, chroma_persist_dir=str(tmp_path / "chroma"))
     with TestClient(create_app(settings)) as c:
+        unmigrated = c.get("/api/health")
+    assert unmigrated.status_code == 503 and unmigrated.json()["schema"] == "missing"  # 마이그레이션 미적용 DB는 준비 안 됨
+    with psycopg.connect(url, autocommit=True) as conn:
+        migrate(conn)
+    with TestClient(create_app(settings)) as c:
         r = c.get("/api/health")
     assert r.status_code == 200
-    assert r.json() == {"status": "ok", "database": "ok", "vectorStore": "ok"}
+    assert r.json() == {"status": "ok", "database": "ok", "vectorStore": "ok", "schema": "ok"}

@@ -5,6 +5,8 @@
 """
 import logging
 
+import psycopg
+
 from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
@@ -41,6 +43,7 @@ MESSAGES: dict[str, str] = {
     "TOO_MANY_REQUESTS": "요청이 너무 많아요. 잠시 후 다시 시도해 주세요.",
     "JOB_UNAVAILABLE": "이 데이터는 지금 서버에서 갱신할 수 없어요. 데이터 상태의 사유를 확인해 주세요.",
     "ALREADY_SUBMITTED": "이 답변에 대한 의견은 이미 받았어요.",
+    "SCHEMA_OUTDATED": "서버 DB 구조가 최신이 아니라 이 기능을 쓸 수 없어요. 관리자는 마이그레이션 적용 상태를 확인해 주세요.",
     "IMAGE_REQUIRED": "사진 1장을 함께 올려 주세요.",
     "IMAGE_COUNT": "사진은 한 번에 1장만 올릴 수 있어요(움직이는 사진 제외).",
     "IMAGE_TYPE": "JPG 또는 PNG 사진만 올릴 수 있어요. 파일 확장자나 형식을 바꾼 파일은 받을 수 없어요.",
@@ -108,6 +111,13 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(DatabaseUnavailable)
     async def _database(_: Request, exc: DatabaseUnavailable):
         return error_response(503, "SERVICE_UNAVAILABLE")
+
+    @app.exception_handler(psycopg.errors.UndefinedTable)
+    @app.exception_handler(psycopg.errors.UndefinedColumn)
+    async def _schema(_: Request, exc: Exception):
+        # 마이그레이션이 적용되지 않은 DB. 표·열 이름이 든 원문은 응답·로그에 넣지 않는다.
+        logger.error("db_schema_outdated type=%s", type(exc).__name__)
+        return error_response(503, "SCHEMA_OUTDATED", retryable=False)
 
     @app.exception_handler(RequestValidationError)
     async def _validation(_: Request, exc: RequestValidationError):

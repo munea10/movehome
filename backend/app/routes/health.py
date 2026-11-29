@@ -17,6 +17,18 @@ def health(request: Request) -> JSONResponse:
     state = request.app.state
     database = "not_configured" if not state.db.configured else "ok" if state.db.ping() else "unavailable"
     vector = state.vector.status()
-    ok = database == "ok" and vector == "ok"
+    schema = _schema(state) if database == "ok" else None
+    ok = database == "ok" and vector == "ok" and schema in (None, "ok")
     body = {"status": "ok" if ok else "degraded", "database": database, "vectorStore": vector}
+    if schema is not None:
+        body["schema"] = schema  # ok | outdated | missing | mismatch (마이그레이션 적용 상태, 버전 번호는 넣지 않음)
     return JSONResponse(body, status_code=200 if ok else 503)
+
+
+def _schema(state) -> str | None:
+    from app.db.migrate import schema_status
+    try:
+        with state.db.connection() as conn:
+            return schema_status(conn)["status"]
+    except Exception:  # noqa: BLE001 - 권한·연결 오류. 상태만 알 수 없음으로 둔다
+        return "unknown"
