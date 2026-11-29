@@ -3,8 +3,12 @@
 - API 테스트는 DB·ChromaDB 없이 실행된다(가짜 시계로 세션 만료 확인).
 - DB 테스트는 TEST_DATABASE_URL(환경변수 또는 backend/.env)의 테스트 DB에 임시 스키마를 만들어 쓰고 끝나면 그 스키마만 지운다.
   개발 DB(DATABASE_URL)는 건드리지 않는다. 설정이 없으면 건너뛰고, REQUIRE_DB_TESTS=1이면 실패로 처리한다(CI).
+- 접속 문자열의 비밀번호를 시험 출력에 남기지 않는다: 픽스처 값의 repr을 가리고(RedactedDsn), 실패 보고서·캡처 출력 전체에서
+  URL('postgresql://사용자:비밀번호@'), libpq 키=값('password=…'), 딕셔너리('password': '…') 표기의 비밀번호를 '***'로 바꾼다
+  (DB 연결 실패 추적에 인자로 찍혀 노출된 사고의 재발 방지).
 """
 import os
+import re
 import secrets
 from pathlib import Path
 
@@ -18,6 +22,51 @@ from app.main import create_app
 from app.sessions import SessionStore
 
 ALLOWED_ORIGIN = "http://localhost:5173"
+
+# postgres://user:password@ / postgresql://user:password@ 의 password 부분(따옴표·공백 전까지)
+_DSN_SECRET = re.compile(r"(?i)\b(postgres(?:ql)?(?:\+\w+)?://[^:/@\s'\"]+:)[^@\s'\"]*@")
+
+
+# libpq 키=값 형식(psycopg가 내부에서 만드는 conninfo: "user=… password=… host=…")과 PGPASSWORD 환경변수 표기
+_KV_SECRET = re.compile(r"(?i)\b((?:pg)?password\s*=\s*)('(?:[^'\\]|\\.)*'|[^\s'\"]+)")
+
+
+# 딕셔너리 표기(--showlocals 등으로 psycopg 내부 변수가 찍힐 때): 'password': '…'
+_DICT_SECRET = re.compile(r"""(?i)(['"](?:pg)?password['"]\s*:\s*)(['"])(?:(?!\2).)*\2""")
+
+
+def redact_dsn(text: str) -> str:
+    text = _DSN_SECRET.sub(r"\1***@", text)
+    text = _DICT_SECRET.sub(r"\1\2***\2", text)
+    return _KV_SECRET.sub(r"\1***", text)
+
+
+class RedactedDsn(str):
+    """연결 문자열. 실제 값(str)은 그대로 쓰고, 표시(repr)만 비밀번호를 가린다(실패 추적의 인자 표시에 대비)."""
+
+    def __repr__(self) -> str:
+        return repr(redact_dsn(str.__str__(self)))
+
+
+def _redact_report(report) -> None:
+    if report.longrepr is not None:
+        text = str(report.longrepr)
+        clean = redact_dsn(text)
+        if clean != text:
+            report.longrepr = clean
+    report.sections = [(title, redact_dsn(body)) for title, body in report.sections]
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_runtest_makereport(item, call):
+    outcome = yield
+    _redact_report(outcome.get_result())
+
+
+@pytest.hookimpl(hookwrapper=True)
+def pytest_make_collect_report(collector):
+    outcome = yield
+    _redact_report(outcome.get_result())
 
 
 class FakeClock:
@@ -72,7 +121,7 @@ def test_database_url() -> str:
         if os.environ.get("REQUIRE_DB_TESTS") == "1":
             pytest.fail("REQUIRE_DB_TESTS=1인데 TEST_DATABASE_URL이 없습니다.")
         pytest.skip("TEST_DATABASE_URL이 없어 PostgreSQL 테스트를 건너뜁니다.")
-    return url
+    return RedactedDsn(url)
 
 
 @pytest.fixture
@@ -82,7 +131,7 @@ def pg_schema(test_database_url: str):
     with psycopg.connect(test_database_url, autocommit=True) as admin:
         admin.execute(f'CREATE SCHEMA "{name}"')
     try:
-        yield name, f"{test_database_url}{'&' if '?' in test_database_url else '?'}options=-csearch_path%3D{name}"
+        yield name, RedactedDsn(f"{test_database_url}{'&' if '?' in test_database_url else '?'}options=-csearch_path%3D{name}")
     finally:
         with psycopg.connect(test_database_url, autocommit=True) as admin:
             admin.execute(f'DROP SCHEMA "{name}" CASCADE')
