@@ -25,14 +25,18 @@
 """
 import math
 from dataclasses import dataclass, field
+from collections.abc import Callable
 from typing import Protocol
 
 import psycopg
 
 from app.map_service import FACILITY_CATEGORIES, FACILITY_KEYWORDS, LatLng, MapError, MapService, format_distance, straight_distance_m
 
-WEIGHTS = {"budget": 0.45, "station": 0.25, "facilities": 0.30}
+# 점수 가중치·기준 거리는 팀 합의 전 임시 개발 정책이다(공식 확정 정책 아님). 쓸 수 있는 요소만 모아 가중치 합으로 나눈다.
+WEIGHTS = {"budget": 0.45, "station": 0.25, "facilities": 0.30, "workplace": 0.30}
 STATION_FULL_M, STATION_ZERO_M = 500, 2000
+# 직장·학교 위치까지 직선거리(실제 통근·이동 시간이 아니다): 3km 이하 1점, 15km 이상 0점
+WORKPLACE_FULL_M, WORKPLACE_ZERO_M = 3000, 15000
 FACILITY_RADIUS_M, FACILITY_CAP = 1000, 15
 BUDGET_ZERO_RATIO = 1.5
 MIN_RENT_SAMPLES = 5  # DATA-02(movehome-rent) 통계의 최소 표본 기준과 같다
@@ -109,6 +113,12 @@ class FacilityProvider(Protocol):
     def search(self, code: str, center: LatLng) -> FacilityHit: ...
 
 
+@dataclass(frozen=True)
+class Place:
+    label: str  # 역·행정동·학교 이름. 주소로 찾은 경우 사용자가 적은 주소를 되풀이하지 않는다
+    center: LatLng
+
+
 @dataclass
 class Sources:
     """제공자 묶음. 쓸 수 없는 제공자는 Missing을 던진다."""
@@ -116,6 +126,8 @@ class Sources:
     rent: RentProvider
     stations: StationProvider
     facilities: FacilityProvider
+    # 직장·학교 위치(역·행정동·학교 이름, 카카오 주소 변환이 켜져 있으면 주소). 찾지 못하면 None. 없으면 반영하지 않는다.
+    locator: Callable[[str], Place | None] | None = None
 
 
 # ── 운영 제공자(이 브랜치) ──
@@ -286,9 +298,31 @@ def _lazy(make):
         return _Unavailable()
 
 
+def db_locator(conn: psycopg.Connection, map_service: MapService) -> Callable[[str], Place | None]:
+    """학교 조회와 같은 위치 찾기(검증된 역·학교·행정동 이름 → 카카오 주소 변환). 임의 좌표를 만들지 않는다."""
+    from datetime import datetime
+
+    from app.map_service import KST, InvalidMapInput
+    from app.school_search import GeocoderUnavailable, resolve_location
+
+    def locate(text: str) -> Place | None:
+        try:
+            found = resolve_location(conn, map_service, text, datetime.now(KST).date())
+        except InvalidMapInput:
+            return None
+        except GeocoderUnavailable:
+            raise Missing("WORKPLACE_GEOCODER_UNAVAILABLE") from None
+        except MapError:
+            raise Missing("WORKPLACE_LOOKUP_FAILED") from None
+        if found is None:
+            return None
+        return Place("입력한 주소" if found.kind == "address" else found.label, found.center)
+    return locate
+
+
 def db_sources(conn: psycopg.Connection, map_service: MapService, *, rent_csv_allowed: bool = False) -> Sources:
     return Sources(_lazy(lambda: DbDongProvider(conn)), _lazy(lambda: rent_provider(conn, csv_allowed=rent_csv_allowed)),
-                   _lazy(lambda: DbStationProvider(conn)), _lazy(lambda: KakaoFacilityProvider(map_service)))
+                   _lazy(lambda: DbStationProvider(conn)), _lazy(lambda: KakaoFacilityProvider(map_service)), db_locator(conn, map_service))
 
 
 # ── 점수 ──
@@ -312,6 +346,12 @@ def station_score(distance_m: float) -> float:
     return max(0.0, (STATION_ZERO_M - distance_m) / (STATION_ZERO_M - STATION_FULL_M))
 
 
+def workplace_score(distance_m: float) -> float:
+    if distance_m <= WORKPLACE_FULL_M:
+        return 1.0
+    return max(0.0, (WORKPLACE_ZERO_M - distance_m) / (WORKPLACE_ZERO_M - WORKPLACE_FULL_M))
+
+
 def facility_score(hit: FacilityHit) -> float:
     access = 0.0 if hit.nearest_m is None else max(0.0, 1 - hit.nearest_m / FACILITY_RADIUS_M)
     return 0.6 * min(hit.count, FACILITY_CAP) / FACILITY_CAP + 0.4 * access
@@ -328,6 +368,7 @@ class Scored:
     components: dict[str, float] = field(default_factory=dict)
     total: float = 0.0
     used: set[str] = field(default_factory=set)  # 총점에 실제로 넣은 요소(비교하는 모든 동네 공통)
+    workplace: tuple[Place, float] | None = None  # (직장·학교 위치, 직선거리 m)
 
 
 class RecommendUnavailable(Exception):
@@ -385,6 +426,23 @@ def recommend(conditions: dict, sources: Sources, *, limit: int = 3) -> dict:
             item.station = hit
             item.components["station"] = station_score(hit.distance_m)
 
+    # 직장·학교 위치(FR-006): 모든 후보 동네에 같은 기준으로 직선거리를 계산한다(근사 후보 선별 전).
+    work = (conditions.get("workLocation") or "").strip()
+    if work and sources.locator is not None:
+        place = None
+        try:
+            place = sources.locator(work)
+        except Missing as exc:
+            missing.append(exc.reason)
+        else:
+            if place is None:
+                missing.append("WORKPLACE_NOT_FOUND")
+        if place is not None:
+            for item in items:
+                distance = straight_distance_m(item.dong.center, place.center)
+                item.workplace = (place, distance)
+                item.components["workplace"] = workplace_score(distance)
+
     common = _common(items)
     if not items or not common:
         raise RecommendUnavailable(sorted(set(missing)) or ["NO_SCORABLE_DONGS"])
@@ -431,6 +489,7 @@ def recommend(conditions: dict, sources: Sources, *, limit: int = 3) -> dict:
         "approximate": bool([c for c in wanted if c != "subway-area"]) and "facilities" in common and len(items) > CANDIDATES,
         "componentsUsed": sorted(common),
         "complete": not missing and bool(top) and all({"budget", "station"} <= set(i.components) for i in top)
+        and (not work or sources.locator is None or all("workplace" in i.components for i in top))
         and (not [c for c in wanted if c != "subway-area"] or all("facilities" in i.components for i in top)),
     }
 
@@ -444,10 +503,14 @@ MISSING_NOTES = {
     "FACILITIES_UNAVAILABLE": "생활시설 검색(카카오)을 지금 쓸 수 없어 선호 시설을 반영하지 못했어요.",
     "FACILITY_CODE_UNSUPPORTED": "일부 선호 시설은 검색할 수 없어 반영하지 못했어요.",
     "ADMIN_DONGS_NOT_COLLECTED": "행정동 목록·대표 좌표가 아직 없어 추천할 수 없어요.",
+    "WORKPLACE_NOT_FOUND": "직장·학교 위치를 역·행정동·학교 이름에서 찾지 못해 거리를 반영하지 못했어요(예: 서면역, 부산진구 부전1동).",
+    "WORKPLACE_GEOCODER_UNAVAILABLE": "직장·학교 위치를 역·행정동·학교 이름에서 찾지 못했고 주소 변환을 지금 쓸 수 없어 거리를 반영하지 못했어요.",
+    "WORKPLACE_LOOKUP_FAILED": "직장·학교 위치 확인 중 오류가 나 거리를 반영하지 못했어요.",
 }
-COMPONENT_LABELS = {"budget": "예산", "station": "역 거리", "facilities": "선호 시설"}
+COMPONENT_LABELS = {"budget": "예산", "station": "역 거리", "facilities": "선호 시설", "workplace": "직장·학교 거리"}
 APPROXIMATE_NOTE = "선호 시설은 예산·역 점수 상위 후보 일부에서만 검색했어요(근사 추천)."
-WORKPLACE_NOTE = "직장·학교 위치는 아직 추천 점수에 반영하지 않았어요."
+WORKPLACE_NOTE = "직장·학교 위치는 추천 점수에 반영하지 않았어요."
+WORKPLACE_DISTANCE_NOTE = "직장·학교까지는 행정동 대표 지점에서 잰 직선거리예요. 실제 통근·이동 시간이 아니에요."
 
 
 
@@ -467,11 +530,15 @@ def reason(item: Scored, missing: list[str]) -> str:
     if item.station:
         parts.append((WEIGHTS["station"] * item.components["station"],
                       f"가장 가까운 {item.station.name}({item.station.line})까지 {format_distance(item.station.distance_m)}예요"))
+    if item.workplace:
+        place, distance = item.workplace
+        parts.append((WEIGHTS["workplace"] * item.components.get("workplace", 0),
+                      f"{place.label}까지 {format_distance(distance)}예요"))
     if item.facilities:
         counts = ", ".join(f"{FACILITY_LABELS[c]} {h.count}곳{' 이상' if h.at_least else ''}" for c, h in item.facilities.items())
         parts.append((WEIGHTS["facilities"] * (item.facility_value or 0), f"반경 1km 검색 결과 {counts}이 있어요"))
     parts.sort(key=lambda p: -p[0])
-    used = [COMPONENT_LABELS[k] for k in ("budget", "station", "facilities") if k in (item.used or item.components)]
+    used = [COMPONENT_LABELS[k] for k in ("budget", "station", "workplace", "facilities") if k in (item.used or item.components)]
     text = (f"{item.dong.district} {item.dong.name}은(는) 반영한 조건({', '.join(used)}) 기준 점수 {round(item.total * 100)}점이에요. "
             + " ".join(f"{t}." for _, t in parts))
     notes = [MISSING_NOTES[m] for m in missing if m in MISSING_NOTES]
@@ -499,6 +566,8 @@ def item_json(item: Scored, missing: list[str], rank: int | None = None) -> dict
             for c, h in item.facilities.items() for name, d, p in h.places[:5]
         ] or None,
         "score": {"total": round(item.total, 4), "components": {k: round(v, 4) for k, v in item.components.items()}},
+        # 직선거리(실제 통근 시간 아님). 팀 합의 전 확장 필드
+        "workplace": None if item.workplace is None else {"label": item.workplace[0].label, "distanceM": round(item.workplace[1])},
     }
     if rank is not None:
         body |= {"rank": rank, "reason": reason(item, missing)}

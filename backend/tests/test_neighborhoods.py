@@ -234,3 +234,78 @@ def test_compare_api_uses_session_facilities_and_404(api):
     assert api.post("/api/neighborhoods/compare", json={"ids": ["2600000099", DONGS[0].code]}).json()["code"] == "NOT_FOUND"
     for ids in ([DONGS[0].code], [DONGS[0].code] * 2, ["a", "b", "c", "d"], ["x y", "z"]):
         assert api.post("/api/neighborhoods/compare", json={"ids": ids}).json()["code"] == "INVALID_INPUT"
+
+
+# ── 직장·학교 위치(FR-006·007, 2026-11-29) ──
+def test_workplace_distance_is_scored_for_every_dong_and_named_as_straight_line():
+    rent = full_rent([(800, 50, 10)] * 5)
+    work = nb.Place("합성역", at(east_m=12000))  # 합성4동(동쪽 12km) 바로 옆
+    src = sources(rent, FakeStations({d.code: 300 for d in DONGS}), FakeFacilities({"cafe": (5, 100)}))
+    src.locator = lambda text: work
+    result = nb.recommend(conditions(), src)
+    top = result["items"]
+    # 3km 이내(합성3·4동)는 만점, 합성2동은 6km → 0.75점. 합성0동(12km)은 상위 3곳에 들지 않는다.
+    assert {i.dong.code for i in top} == {DONGS[2].code, DONGS[3].code, DONGS[4].code} and "workplace" in result["componentsUsed"]
+    assert all(i.workplace is not None for i in top) and result["complete"] is True
+    four = next(i for i in top if i.dong.code == DONGS[4].code)
+    text = nb.reason(four, [])
+    assert "합성역까지 직선 " in text and "통근" not in text
+    assert nb.item_json(four, [], 1)["workplace"] == {"label": "합성역", "distanceM": 0}
+
+
+def test_unresolved_workplace_is_a_partial_recommendation_not_zero():
+    rent = full_rent([(800, 50, 10)] * 5)
+    src = sources(rent, FakeStations({d.code: 300 for d in DONGS}), FakeFacilities({"cafe": (5, 100)}))
+    src.locator = lambda text: None
+    result = nb.recommend(conditions(), src)
+    assert "WORKPLACE_NOT_FOUND" in result["missing"] and result["complete"] is False
+    assert all("workplace" not in i.components for i in result["items"])  # 0점으로 넣지 않는다
+
+    def unavailable(text):
+        raise nb.Missing("WORKPLACE_GEOCODER_UNAVAILABLE")
+    src.locator = unavailable
+    assert "WORKPLACE_GEOCODER_UNAVAILABLE" in nb.recommend(conditions(), src)["missing"]
+
+
+def test_recommend_api_reports_workplace_notes(api):
+    rent = full_rent([(800, 50, 10)] * 5)
+
+    def make(conn):
+        src = sources(rent, FakeStations({d.code: 300 for d in DONGS}), FakeFacilities({"cafe": (6, 80)}))
+        src.locator = lambda text: nb.Place("합성역", at(east_m=6000))
+        return src
+    api.app.state.neighborhood_sources = make
+    body = api.post("/api/neighborhoods/recommend", json=SESSION_CONDITIONS).json()
+    assert nb.WORKPLACE_DISTANCE_NOTE in body["coverage"]["notes"] and nb.WORKPLACE_NOTE not in body["coverage"]["notes"]
+    assert body["neighborhoods"][0]["workplace"]["label"] == "합성역"
+
+
+DONG_SQL = "INSERT INTO admin_dongs (code, district_code, name, lat, lng, source_id, location_source_id, location_base_date, location_method, sgis_code)"
+DONG_ROW = "('2635099000', '26350', '합성1동', 35.16, 129.16, 'TEST-DONG', 'TEST-DONG', '2026-01-01', 'sgis_boundary_interior_point', '21099000')"
+
+
+def test_db_locator_uses_verified_station_and_dong_names(db_conn):
+    db_conn.execute("""INSERT INTO subway_stations (id, name, line, lat, lng, source_id, coord_status, coord_match, coord_source_id) VALUES
+                       ('S1', '합성역', '1호선', 35.17, 129.07, 'DATA-03', 'verified', 'same_source', 'DATA-03')""")
+    db_conn.execute("""INSERT INTO data_sources (id, name, agency, usage_terms) VALUES ('TEST-DONG', '합성', '테스트', '테스트')""")
+    db_conn.execute(DONG_SQL + " VALUES " + DONG_ROW)
+    from app.map_service import MapService
+    locate = nb.db_locator(db_conn, MapService.from_settings(make_settings()))
+    assert locate("합성역").label == "합성역" and locate("해운대구 합성1동").center.lat == 35.16
+    with pytest.raises(nb.Missing):  # 검증 자료에 없고 카카오 주소 변환도 꺼져 있다
+        locate("어딘가 모르는 곳 123")
+
+
+def test_location_suggest_returns_resolvable_names(db_conn, pg_schema):
+    db_conn.execute("""INSERT INTO subway_stations (id, name, line, lat, lng, source_id, coord_status, coord_match, coord_source_id) VALUES
+                       ('S1', '합성역', '1호선', 35.17, 129.07, 'DATA-03', 'verified', 'same_source', 'DATA-03'),
+                       ('S2', '합성역', '2호선', 35.1702, 129.07, 'DATA-03', 'verified', 'same_source', 'DATA-03')""")
+    db_conn.execute("""INSERT INTO data_sources (id, name, agency, usage_terms) VALUES ('TEST-DONG', '합성', '테스트', '테스트')""")
+    db_conn.execute(DONG_SQL + " VALUES " + DONG_ROW + ", ('2635099100', '26350', '합성2동', NULL, NULL, 'TEST-DONG', NULL, NULL, NULL, NULL)")
+    with TestClient(create_app(make_settings(database_url=pg_schema[1]))) as client:
+        body = client.get("/api/locations/suggest", params={"q": "합성"}).json()
+        bad = client.get("/api/locations/suggest", params={"q": "x" * 31})
+        percent = client.get("/api/locations/suggest", params={"q": "%"}).json()
+    labels = [i["label"] for i in body["items"]]
+    assert labels == ["합성역", "해운대구 합성1동"]  # 좌표 없는 동은 내지 않는다(같은 이름 역은 한 번)
+    assert body["items"][0]["detail"] == "1호선, 2호선" and bad.status_code == 400 and percent["items"] == []

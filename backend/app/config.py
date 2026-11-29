@@ -39,6 +39,8 @@ class Settings(BaseSettings):
     ai_vision_reasoning_effort: str | None = "none"
     # Groq 콘솔의 Zero Data Retention을 켠 것을 사람이 확인했을 때만 true. 운영에서는 true가 아니면 AI 상담을 열지 않는다.
     ai_zero_retention_confirmed: bool = False
+    # AI 제공자가 없을 때 상담 의도를 낱말 규칙으로 나눈다(내부 시연 전용, 운영에서는 무시). 정착 상담은 여전히 AI가 필요하다.
+    chat_rule_intents: bool = False
     # 로컬 임베딩 모델 위치(Git 제외)와 검색 기준
     embedding_dir: str = ".local/models"
     rag_top_k: int = Field(4, ge=1, le=8)

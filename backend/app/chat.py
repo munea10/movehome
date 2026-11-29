@@ -14,7 +14,7 @@ import time
 import unicodedata
 from collections.abc import Callable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from app import benefit_rag
 from app.ai import AIError, AIService, ContextDoc, ContextUnit, HistoryTurn
@@ -93,14 +93,21 @@ def household_in(text: str) -> str | None:
 
 # ── 응답 ───────────────────────────────────────────────────
 
+from app.chat_places import (  # noqa: E402
+    REFERENCE, SCHOOL_RADIUS_M, DongIndex, RuleClassifier, dong_answer, place_candidates, recommend_answer, resolve_reference,
+    school_answer, school_levels, source_list, today_kst,
+)
+
+
 @dataclass(frozen=True)
 class Reply:
     intent: str
     answer: str | None
     sources: list[dict]
     result: dict | None = None
-    clarify: str | None = None  # 지역·조건이 서로 맞지 않거나 여럿이라 확인이 필요함: district | ageGroup | householdType
+    clarify: str | None = None  # 확인 필요: district | ageGroup | householdType | conditions(생활 조건 미저장) | location(위치 이름 없음)
     no_source: bool = False  # 조건은 갖췄지만 질문 주제에 맞는 공공 자료 근거가 없다(혜택 근거 검색, 팀 합의 전 확장)
+    classifier: str = "llm"  # 의도 분류 방식: llm | rule(AI 제공자가 없는 내부 시연의 낱말 규칙, 팀 합의 전 확장)
 
     def body(self, message_id: str | None = None) -> dict:
         """message_id: 피드백용 서명 답변 ID(app.feedback). 없으면 서명 없는 ID(피드백을 받지 않음)."""
@@ -112,6 +119,8 @@ class Reply:
             body["clarify"] = self.clarify
         if self.no_source and self.answer is None:
             body["noEvidenceReason"] = "no_source"
+        if self.classifier != "llm":
+            body["classifier"] = self.classifier
         return body
 
 
@@ -144,8 +153,15 @@ class ChatService:
     def __init__(
         self, settings: Settings, db: Database, vector_client: Callable[[], object | None], *, ai: AIService | None,
         embedder: Callable[[], E5Embedder] | None = None, clock: Callable[[], float] = time.monotonic, max_parallel: int = 4,
+        places: Callable[[object], object] | None = None, map_service=None, rule_intents: bool = False,
     ):
         self._settings = settings
+        # 동네 추천·비교·학교 조회 연결(FR-002). places(conn)는 동네 추천 화면과 같은 자료 묶음을 만든다.
+        self._places = places
+        self._map = map_service
+        self._dong_index = DongIndex()
+        # AI 제공자가 없을 때만 쓰는 낱말 규칙 분류(내부 시연, CHAT_RULE_INTENTS). AI가 있으면 쓰지 않는다.
+        self._rules = RuleClassifier() if rule_intents and ai is None else None
         self._db = db
         self._vector_client = vector_client
         self._ai = ai
@@ -162,7 +178,7 @@ class ChatService:
 
     @property
     def available(self) -> bool:
-        return self._ai is not None
+        return self._ai is not None or self._rules is not None
 
     def new_scope(self) -> CallScope:
         return CallScope(self._clock() + DEADLINE_S, clock=self._clock)
@@ -173,11 +189,12 @@ class ChatService:
     ) -> Reply:
         """query와 history는 여기서 마스킹한다. 이후 단계(분류·임베딩·생성)는 마스킹한 값만 본다.
         guard: 외부 AI를 부르기 직전(재시도 포함)과 답하기 전에 부른다(생활 조건이 바뀌었으면 예외로 멈춘다)."""
-        if self._ai is None:
+        if self._ai is None and self._rules is None:
             raise ApiError(503, "AI_UNAVAILABLE", retryable=False)
         try:
             history = [HistoryTurn(clean_text(t.query), None if t.answer is None else clean_text(t.answer)) for t in history[-HISTORY_TURNS:]]
-            return self._ask(clean_text(query), history, conditions, scope, guard)
+            reply = self._ask(clean_text(query), history, conditions, scope, guard)
+            return reply if self._ai is not None else replace(reply, classifier="rule")
         except Cancelled as exc:
             raise AIError("cancelled" if exc.reason == "cancelled" else "timeout") from None
 
@@ -197,20 +214,29 @@ class ChatService:
         if not regions.mentioned and last_past is not None and last_past.outside:
             return no_evidence("other")
         self._check(scope, guard)
-        try:
-            # 실제 첫 쓰기 직전에도 세션·대화·생활 조건을 확인한다(DNS·연결 대기 중 세션이 끝나면 보내지 않는다).
-            intent, rewritten = self._ai.classify(query, history, scope.deadline, scope=scope, transmit=lambda: _guarded(guard))
-        except AIError as exc:
-            if exc.kind == "stale":
-                guard()  # 세션이 바뀌어 거부됐다: 알맞은 오류(401·409)로 바꾼다.
-                raise AIError("unavailable") from None
-            raise
+        # '거기 월세는 어때?'처럼 가리키는 말은 같은 대화의 마지막 행정동으로 바꾼다(서버가 만든 이전 답·질문에서만 찾는다).
+        resolved = self._resolve_reference(query, history)
+        if self._ai is None:
+            intent, rewritten = self._rules.classify(resolved), resolved
+            if intent == "settlement":
+                raise ApiError(503, "AI_UNAVAILABLE", retryable=False)  # 인용 단위 선택은 AI가 필요하다(규칙으로 대신하지 않음)
+        else:
+            try:
+                # 실제 첫 쓰기 직전에도 세션·대화·생활 조건을 확인한다(DNS·연결 대기 중 세션이 끝나면 보내지 않는다).
+                intent, rewritten = self._ai.classify(query, history, scope.deadline, scope=scope, transmit=lambda: _guarded(guard))
+            except AIError as exc:
+                if exc.kind == "stale":
+                    guard()  # 세션이 바뀌어 거부됐다: 알맞은 오류(401·409)로 바꾼다.
+                    raise AIError("unavailable") from None
+                raise
         self._check(scope, guard)
         # 이어지는 질문일 때만 다듬은 문장을 쓴다. LLM이 만든 문장도 다시 마스킹하고 길이를 제한한다.
         search = clean_text(rewritten)[:MAX_SEARCH_QUERY] if history else ""
         if search:
             rewritten_regions = analyze(search)
-            allowed = set(regions.districts) | {d for r in past for d in r.districts}
+            # 질문·이전 질문·이전 답(서버가 만든 문장)에 나온 지역만 허용한다.
+            allowed = (set(regions.districts) | {d for r in past for d in r.districts}
+                       | {d for t in history if t.answer for d in analyze(t.answer).districts})
             # 질문·이전 대화에 없는 지역을 LLM이 만들었으면 다듬은 문장을 쓰지 않는다.
             if rewritten_regions.outside or not set(rewritten_regions.districts) <= allowed:
                 search = ""
@@ -228,8 +254,94 @@ class ChatService:
             return self._settlement(query, search or query, history, chosen or None, scope, guard)
         if intent == "benefit":
             return self._benefit(query, history, regions, previous, conditions, scope, guard)
-        # 동네 추천·학교 조회는 아직 실제 기능이 없고, 기타는 서비스 범위 밖이다. 가짜 결과를 만들지 않는다.
+        if intent == "neighborhood":
+            return self._neighborhood(search or resolved, conditions, scope, guard)
+        if intent == "school":
+            return self._school(search or resolved, scope, guard)
+        # 기타는 서비스 범위 밖이다. 가짜 결과를 만들지 않는다.
         return no_evidence(intent)
+
+    # ── 동네·학교(FR-002 기능 연결) ──────────────────────────────
+    def _resolve_reference(self, query: str, history: list[HistoryTurn]) -> str:
+        if not history or not REFERENCE.search(query) or not self._db.configured:
+            return query
+        try:
+            with self._db.connection() as conn:
+                return clean_text(resolve_reference(query, history, self._dong_index.load(conn)))[:MAX_SEARCH_QUERY]
+        except (ApiError, Cancelled):
+            raise
+        except Exception as exc:  # noqa: BLE001 - DB 장애·스키마 미적용: 바꾸지 않는다
+            logger.warning("reference_resolve_failed type=%s", type(exc).__name__)
+            return query
+
+    def _neighborhood(self, text: str, conditions, scope: CallScope, guard) -> Reply:
+        from app import neighborhoods as nb
+        if self._places is None or not self._db.configured:
+            return no_evidence("neighborhood")
+        regions = analyze(text)
+        self._check(scope, guard)
+        try:
+            with self._db.connection() as conn:
+                named = self._dong_index.load(conn).find(text, regions.districts or None)
+                if len({d.name for d in named}) < len(named) and not regions.districts:
+                    return no_evidence("neighborhood", "district")  # 같은 이름의 행정동이 여러 구·군에 있다
+                codes = list(dict.fromkeys(d.code for d in named))[:3]
+                sources = self._places(conn)
+                if codes:
+                    result = nb.compare(codes, conditions(), sources)
+                    entries = []
+                    for rank, entry in enumerate(result["items"], 1):
+                        entry["sources"] = source_list(conn, entry.pop("sourceIds"))
+                        entries.append(entry | {"rank": rank, "reason": dong_answer(entry)})
+                    answer = "\n".join(e["reason"] for e in entries)
+                else:
+                    saved = conditions()
+                    if not saved:
+                        return no_evidence("neighborhood", "conditions")
+                    result = nb.recommend(saved, sources)
+                    entries = []
+                    for rank, item in enumerate(result["items"], 1):
+                        entry = nb.item_json(item, result["missing"], rank)
+                        entry["sources"] = source_list(conn, nb.source_ids([item]))
+                        entries.append(entry)
+                    notes = [nb.MISSING_NOTES[m] for m in result["missing"] if m in nb.MISSING_NOTES]
+                    notes += [nb.APPROXIMATE_NOTE] if result.get("approximate") else []
+                    answer = recommend_answer(entries, notes)
+        except nb.RecommendUnavailable:
+            return no_evidence("neighborhood")
+        self._check(scope, guard)
+        sources_all = list({s["url"]: s for e in entries for s in e["sources"]}.values())
+        if not entries or not sources_all:
+            return no_evidence("neighborhood")
+        return Reply("neighborhood", answer, sources_all, {"neighborhoods": entries})
+
+    def _school(self, text: str, scope: CallScope, guard) -> Reply:
+        from app import school_search as ss
+        if self._map is None or not self._db.configured:
+            return no_evidence("school")
+        self._check(scope, guard)
+        today = today_kst()
+        try:
+            with self._db.connection() as conn:
+                location = None
+                named = self._dong_index.load(conn).find(text, analyze(text).districts or None)
+                if len(named) == 1:
+                    location = ss._dong(conn, named[0].label)
+                for candidate in ([] if location else place_candidates(text)):
+                    location = ss._station(conn, candidate) or ss._school(conn, candidate, today) or ss._dong(conn, candidate)
+                    if location is not None:
+                        break
+                if location is None:
+                    return no_evidence("school", "location")
+                found = ss.search(conn, self._map, location.label, SCHOOL_RADIUS_M, today)
+        except ss.SchoolDataUnavailable:
+            return no_evidence("school")
+        self._check(scope, guard)
+        if not found.get("locationFound") or not found.get("sources"):
+            return no_evidence("school", "location")
+        levels = school_levels(text)
+        schools = [s for s in found["schools"] if not levels or s["level"] in levels]
+        return Reply("school", school_answer(found["location"]["label"], schools, levels), found["sources"], {"schools": schools})
 
     # ── 정착 상담 ────────────────────────────────────────
     def _settlement(self, query: str, search: str, history: list[HistoryTurn], districts: list[str] | None, scope: CallScope, guard) -> Reply:

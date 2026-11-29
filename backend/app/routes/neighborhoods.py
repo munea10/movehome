@@ -3,7 +3,7 @@ from fastapi import APIRouter, Request
 
 from app.errors import ApiError
 from app.neighborhoods import (
-    APPROXIMATE_NOTE, MISSING_NOTES, WEIGHTS, WORKPLACE_NOTE, RecommendUnavailable, compare, db_sources, item_json, recommend, source_ids,
+    APPROXIMATE_NOTE, MISSING_NOTES, WEIGHTS, WORKPLACE_DISTANCE_NOTE, WORKPLACE_NOTE, RecommendUnavailable, compare, db_sources, item_json, recommend, source_ids,
 )
 from app.routes.session import session_tokens
 from app.schemas import CompareRequest, LivingConditions
@@ -34,7 +34,8 @@ def _coverage(result: dict) -> dict:
         # 근사(시설을 일부 후보만 검색)도 완전한 추천으로 표시하지 않는다.
         "complete": result["complete"] and not result.get("approximate"), "missing": result["missing"],
         "approximate": result.get("approximate", False), "componentsUsed": result.get("componentsUsed", []),
-        "notes": notes + [WORKPLACE_NOTE],
+        "notes": notes + ([WORKPLACE_DISTANCE_NOTE] if "workplace" in result.get("componentsUsed", [])
+                          else [] if any(m.startswith("WORKPLACE_") for m in result["missing"]) else [WORKPLACE_NOTE]),
         "excludedInsufficientRent": result.get("excludedInsufficientRent"),
         "weights": WEIGHTS, "policy": "provisional",  # 점수 공식·가중치는 팀 합의 전 임시 정책
         "distanceKind": "straight_line", "facilityCountBasis": "kakao_search_results",

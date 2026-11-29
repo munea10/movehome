@@ -8,9 +8,7 @@ from app.errors import error_response
 
 router = APIRouter(tags=["not-implemented"])
 
-PENDING = [
-    ("GET", "/api/locations/suggest", "위치 자동완성 UC-006 E2"),
-]
+PENDING: list[tuple[str, str, str]] = []  # 2026-11-29: 위치 자동완성 구현으로 남은 미구현 없음
 
 
 def _not_implemented():

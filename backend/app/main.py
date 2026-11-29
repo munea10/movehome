@@ -19,7 +19,7 @@ from .config import Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
 from .middleware import RequestMiddleware, configure_logging
-from .routes import admin, benefits, chat, data_sources, feedback, health, image, neighborhoods, pending, schools, session
+from .routes import admin, benefits, chat, data_sources, feedback, health, image, locations, neighborhoods, pending, schools, session
 from .sessions import SessionStore
 from .admin_auth import AdminAuth
 from .admin_jobs import JobManager
@@ -163,10 +163,18 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     if settings.groq_api_key is not None and not settings.ai_enabled:
         logger.warning("ai_disabled reason=zero_retention_not_confirmed")
     app.state.ai_provider = provider
+    def places(conn):
+        # 동네 추천 화면과 같은 자료 묶음(시험용 주입 지점 app.state.neighborhood_sources 포함). 운영은 전월세 CSV를 쓰지 않는다.
+        from .neighborhoods import db_sources
+        factory = getattr(app.state, "neighborhood_sources", None)
+        csv_allowed = settings.rent_csv_internal_enabled and settings.app_env == "development"
+        return factory(conn) if factory else db_sources(conn, app.state.map_service, rent_csv_allowed=csv_allowed)
+
     app.state.chat = ChatService(
         settings, db, app.state.vector.client,
         ai=AIService(provider, intent_model=settings.ai_intent_model, text_model=settings.ai_text_model) if provider else None,
-        embedder=embedder,
+        embedder=embedder, places=places, map_service=app.state.map_service,
+        rule_intents=settings.chat_rule_intents and settings.app_env != "production",
     )
 
     # 사진 분석(COMP-08). 외부 VLM 전송은 기본 차단(app/vision.py blocked_reason).
@@ -201,6 +209,7 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.include_router(data_sources.router)
     app.include_router(schools.router)
     app.include_router(neighborhoods.router)
+    app.include_router(locations.router)
     app.include_router(image.router)
     app.include_router(feedback.router)
     app.include_router(chat.router)

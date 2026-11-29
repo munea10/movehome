@@ -44,15 +44,16 @@ def test_routes_are_unique_and_pending_only_unimplemented():
         ("POST", "/api/chat"), ("POST", "/api/chat/image"), ("POST", "/api/feedback"), ("POST", "/api/benefits"), ("GET", "/api/data-sources"),
         ("POST", "/api/schools/search"), ("POST", "/api/neighborhoods/recommend"), ("POST", "/api/neighborhoods/compare"),
         ("POST", "/api/admin/login"), ("GET", "/api/admin/datasets"), ("POST", "/api/admin/jobs"), ("POST", "/api/session"),
+        ("GET", "/api/locations/suggest"),
     }
     assert implemented <= set(routes)
-    assert [(m, p) for m, p, _ in PENDING] == [("GET", "/api/locations/suggest")]  # 남은 미구현만
+    assert PENDING == []  # 남은 미구현 없음
 
 
 @pytest.mark.parametrize("argv", [
     ["collect", "benefits", "--help"], ["collect", "documents", "--help"], ["collect", "rent", "--help"], ["collect", "rent-csv", "--help"],
     ["collect", "stations", "--help"], ["collect", "waste", "--help"], ["collect", "schools", "--help"], ["collect", "school-locations", "--help"],
-    ["collect", "admin-dongs", "--help"], ["index", "documents", "--help"], ["index", "benefits", "--help"], ["models", "download", "--help"],
+    ["collect", "admin-dongs", "--help"], ["index", "documents", "--help"], ["index", "benefits", "--help"], ["models", "download", "--help"], ["models", "download-ocr", "--help"],
     ["fetch", "stations", "--help"], ["query", "stations-nearest", "--help"], ["create-admin", "--help"],
 ])
 def test_cli_subcommands_all_present(argv):

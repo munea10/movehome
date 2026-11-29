@@ -376,13 +376,22 @@ def local_ocr_settings(s):
     return s.model_copy(update={"image_analysis_enabled": True, "image_local_ocr_enabled": True})
 
 
-def serve(port: int, local_ocr: bool = False) -> None:
+def rule_chat_settings(s):
+    """--rule-chat: AI 제공자가 없을 때 상담 의도를 낱말 규칙으로 나눠 동네·혜택·학교 기능에 연결한다(정착 상담은 AI 필요 안내)."""
+    if s.groq_api_key is not None:
+        raise Abort("규칙 분류는 외부 AI 설정이 없을 때만 켤 수 있습니다.")
+    return s.model_copy(update={"chat_rule_intents": True})
+
+
+def serve(port: int, local_ocr: bool = False, rule_chat: bool = False) -> None:
     if not 1024 <= port <= 65535:
         raise Abort("포트는 1024~65535")
     os.chdir(BACKEND)
     s = demo_settings()
     if local_ocr:
         s = local_ocr_settings(s)
+    if rule_chat:
+        s = rule_chat_settings(s)
     url = s.database_url.get_secret_value()
     with demo_conn(url=url, read_only=True) as conn:  # 서버와 같은 설정 값으로 실제 대상(DB·계정·비슈퍼유저) 읽기 전용 확인
         db = conn.info.dbname
@@ -392,7 +401,8 @@ def serve(port: int, local_ocr: bool = False) -> None:
     print(f"시연 서버: http://127.0.0.1:{port} 연결 DB={db}, 계정={DEMO}, APP_ENV={s.app_env}, "
           f"전월세 CSV(내부 검증용)={'사용' if s.rent_csv_internal_enabled else '안 씀'}; "
           "Chroma·카카오 REST·Groq·VLM·관리자·예약 수집·혜택 RAG 꺼짐; "
-          f"사진 로컬 판독(외부 전송 없음)={'켬' if s.image_local_ocr_enabled else '끔'}", flush=True)
+          f"사진 로컬 판독(외부 전송 없음)={'켬' if s.image_local_ocr_enabled else '끔'}, "
+          f"상담 규칙 분류(AI 없음)={'켬' if s.chat_rule_intents else '끔'}", flush=True)
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=port, workers=1, reload=False)
 
@@ -408,6 +418,7 @@ def main() -> int:
     serve_p = sub.add_parser("serve")
     serve_p.add_argument("--port", type=int, default=8000)
     serve_p.add_argument("--local-ocr", action="store_true", help="사진을 이 컴퓨터 안에서만 OCR로 읽는다(외부 전송 없음)")
+    serve_p.add_argument("--rule-chat", action="store_true", help="AI 없이 상담 의도를 낱말 규칙으로 나눠 동네·혜택·학교에 연결한다")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -421,7 +432,7 @@ def main() -> int:
         elif args.command == "check":
             check()
         else:
-            serve(args.port, args.local_ocr)
+            serve(args.port, args.local_ocr, args.rule_chat)
     except Abort as exc:
         print(f"중단: {exc}", file=sys.stderr)
         return 2

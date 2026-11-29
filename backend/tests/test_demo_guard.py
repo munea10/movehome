@@ -166,6 +166,14 @@ def test_local_ocr_switch_only_adds_local_reading(demo, tmp_path, monkeypatch):
         demo.local_ocr_settings(s)
 
 
+def test_rule_chat_switch_needs_no_ai_key(demo, tmp_path):
+    s = demo.demo_settings(_env_file(tmp_path), environ={})
+    assert demo.rule_chat_settings(s).chat_rule_intents is True and s.chat_rule_intents is False
+    from pydantic import SecretStr
+    with pytest.raises(demo.Abort):
+        demo.rule_chat_settings(s.model_copy(update={"groq_api_key": SecretStr("synthetic")}))
+
+
 def test_cli_refuses_overrides_without_printing_values():
     env = {k: v for k, v in os.environ.items() if not k.upper().startswith("PG")} | {
         "PYTHONIOENCODING": "utf-8",
