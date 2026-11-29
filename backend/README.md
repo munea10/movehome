@@ -210,16 +210,16 @@ DATA-02 원래 요구사항(국토교통부 XML Open API·월별 자동 수집, 
 ## 데이터 출처·이용 조건 (NFR-010)
 | ID | 데이터 | 제공 기관 | 이용 조건(2026-11-25 공식 페이지) | 상태 |
 |---|---|---|---|---|
-| DATA-01 | [대한민국 공공서비스(혜택) 정보](https://www.data.go.kr/data/15113968/openapi.do) | 행정안전부 | 이용허락범위 제한 없음 | 수집기 구현 |
-| DATA-02 | [아파트 전월세 실거래가 자료](https://www.data.go.kr/data/15126474/openapi.do) | 국토교통부 | 이용허락범위 제한 없음(2026-11-28 재확인) | 수집기 구현, 실제 수집 전(API 승인 확인 필요) |
-| DATA-03 | [도시철도 역정보](https://www.data.go.kr/data/3077187/fileData.do) | 부산교통공사 | 이용허락범위 제한 없음 | 미수집 |
-| DATA-04 | [전국생활쓰레기배출정보표준데이터](https://www.data.go.kr/data/15025450/standard.do) | 행정안전부(지자체 등록) | 이용허락범위 제한 없음 | 미수집 |
-| DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한없음, 저작자·출처 표시(2026-11-28 재확인) | 실제 수집(테스트 DB만: `real_data05` 657곳, 주소 없는 학교 저장 정책으로 재계산 664곳), 개발 DB 미적재 |
+| DATA-01 | [대한민국 공공서비스(혜택) 정보](https://www.data.go.kr/data/15113968/openapi.do) | 행정안전부 | 이용허락범위 제한 없음 | 실제 320건(개발·시연 DB) |
+| DATA-02 | [아파트 전월세 실거래가 자료](https://www.data.go.kr/data/15126474/openapi.do) | 국토교통부 | 이용허락범위 제한 없음(2026-11-28 재확인) | 수집기 구현, Open API 오류 04 문의 중. 대체: 실거래가 공개시스템 CSV 56,737건(내부 검증 환경 전용, 공개 이용 조건 확인 필요) |
+| DATA-03 | [도시철도 역정보](https://www.data.go.kr/data/3077187/fileData.do) | 부산교통공사 | 이용허락범위 제한 없음 | 실제 140곳(시연 DB) |
+| DATA-04 | [전국생활쓰레기배출정보표준데이터](https://www.data.go.kr/data/15025450/standard.do) | 행정안전부(지자체 등록) | 이용허락범위 제한 없음 | 실제 배출 규칙 128건(시연 DB) |
+| DATA-05 | [학교기본정보](https://open.neis.go.kr/portal/data/service/selectServicePage.do?infId=OPEN17020190531110010104913&infSeq=2) | 부산광역시교육청(NEIS) | 이용 허락 범위 제한없음, 저작자·출처 표시(2026-11-28 재확인) | 실제 664곳(시연 DB, 테스트 DB `real_data05` 657곳), 개발 DB 미적재 |
 | ADM-01 | 행정기관(행정동) 및 관할구역(법정동) 코드(jscode20261111) | 행정안전부 | 이용 조건 확인 필요 | 수집기 구현, 실제 원천 확인(테스트 임시 스키마) |
 | ADM-02 | SGIS 행정구역 경계(행정동, 2025년 2분기) | 국가데이터처 | 이용 조건 확인 필요 | 대표 좌표 산출, 실제 원천 확인(테스트 임시 스키마) |
-| DATA-05-LOC | [전국초중등학교위치표준데이터](https://www.data.go.kr/data/15021148/standard.do) | 한국교육시설안전원(소관 교육부) | 페이지에 이용허락범위 표기 없음(무료, 포털 정책 확인 필요) | 실제 연결 603곳(테스트 DB `real_data05`만) |
+| DATA-05-LOC | [전국초중등학교위치표준데이터](https://www.data.go.kr/data/15021148/standard.do) | 한국교육시설안전원(소관 교육부) | 페이지에 이용허락범위 표기 없음(무료, 포털 정책 확인 필요) | 실제 연결 603곳(시연 DB·테스트 DB, 0015 기준점) |
 | DATA-06 | 카카오맵·로컬 API | 카카오 | 사용자 환경 개선 목적 캐시만·최신 유지, 사전 승낙 없는 DB화 금지(운영정책 제5조, 2026-11-28 확인) | 서버 연동 기반 구현, 실제 REST 5회·지도 SDK 표시 확인(2026-11-28, 기본 비활성) |
-| DATA-07 | 정착 안내 문서(중구·서구·동래구 30건) | 부산 중구·서구·동래구 | 페이지에 표시된 공공누리 제1·2유형만(제2유형은 상업적 이용금지). 표시 없음·제3·4유형·자동 접근 제한 페이지 제외 | 수집·색인(2026-11-26) |
+| DATA-07 | 정착 안내 문서(중구·서구·동래구 30건) | 부산 중구·서구·동래구 | 페이지에 표시된 공공누리 제1·2유형만(제2유형은 상업적 이용금지). 표시 없음·제3·4유형·자동 접근 제한 페이지 제외 | 수집(개발 DB). **사람 이용 확인 0건 → 30건 모두 검색·외부 AI 전송 제외**(docs/RAG_LICENSE_REVIEW.md) |
 | SUPP-01 | [찾기 쉬운 생활법령정보](https://www.easylaw.go.kr/)(정착 절차 8건) | 법제처 | 영리 포함 자유 이용, 출처 표시. DATA-07과 구분되는 보충 자료(요구사항 변경 제안) | 수집·색인(2026-11-26) |
 
 ## AI 정착 상담 (GroqCloud 무료 + 로컬 임베딩)
@@ -227,7 +227,8 @@ DATA-02 원래 요구사항(국토교통부 XML Open API·월별 자동 수집, 
 .venv/bin/python -m app.db.migrate
 .venv/bin/python -m app.cli models download     # 임베딩 모델 약 135MB(고정 revision·SHA-256 확인), 한 번만
 .venv/bin/python -m app.cli collect documents   # 안내 문서 수집(robots.txt·이용 조건을 매번 확인)
-.venv/bin/python -m app.cli index documents     # 새 컬렉션에 색인하고 확인되면 전환(내용이 같으면 재사용)
+.venv/bin/python scripts/rag_candidate.py check  # 승인 문서만으로 후보 색인을 임시로 만들어 점검(외부 호출 없음)
+.venv/bin/python -m app.cli index documents --confirm-switch  # B 승인 후에만: 이용 가능 문서만 새 컬렉션에 색인하고 전환
 ```
 - **흐름**: 질문·최근 대화 마스킹 → 의도 분류(LLM) → 정착 상담은 로컬 임베딩·검색 → 근거 기반 생성(LLM, 엄격한 JSON 스키마) → 근거 번호·숫자·금액·기한·주소 확인 → 출력 마스킹. 확인되지 않으면 답변 대신 "근거 없음"이다.
 - **임베딩**: `intfloat/multilingual-e5-small`(MIT, revision 고정, ONNX int8, 384차원, 평균 풀링·L2 정규화, `query:`/`passage:`). CPU에서 실행하고 질문·문서를 외부 추론 API로 보내지 않는다. 첫 상담 때 한 번 올린다(메모리 약 0.4GB).
@@ -235,7 +236,9 @@ DATA-02 원래 요구사항(국토교통부 XML Open API·월별 자동 수집, 
 - **무료 한도**: 공식 문서 기준 분당 30회·하루 1,000회·분당 8,000토큰·하루 200,000토큰(계정에서 다를 수 있음). 상담 1건은 약 2,000토큰·2회 호출. 429는 `retry-after`를 따르고 그동안 외부로 보내지 않는다. 키 순환·다중 계정을 쓰지 않는다.
 - **실패**: 호출당 15초, 1회 재시도, 전체 30초. 시간 초과는 504 `TIMEOUT`, 그 밖은 503 `AI_UNAVAILABLE`. 혜택·출처 등 비AI 기능은 계속 동작한다.
 - **개인정보**: 질문·답변·대화를 저장하거나 로그에 남기지 않는다. 최근 대화는 요청에 실린 값만 쓰고 버린다. Groq의 Zero Data Retention은 콘솔 설정이라 코드로 확인할 수 없으므로 **합성 입력만 사용**하고 공개 배포하지 않는다.
-- **혜택 질문**: AI가 설명하지 않고 기존 혜택 조회 결과와 고정 안내문만 돌려준다(혜택 원문은 아직 벡터 색인 전).
+- **혜택 질문**: 정형 조회(구·군·연령대·가구) 후보 중 질문 주제와 맞는 혜택만 별도 혜택 색인(`movehome_benefits_*`)에서 찾고, 답은 LLM 없이 DB 원문 값으로 만든다(금액·자격 생성 없음, 기간 지남·기간 내·확인 필요 구분).
+- **동네·학교 질문**: 동네 추천·비교·학교 조회 기능과 같은 계산으로 답한다(행정동 이름이 있으면 그 동네 정보, 없으면 저장한 생활 조건으로 추천 3곳). '거기·그 동네'는 같은 대화의 마지막 행정동으로 바꾼다.
+- **모델**: 텍스트 `openai/gpt-oss-20b`, 사진 `qwen/qwen3.8-27b`(Groq Preview) 후보. 설정(`AI_TEXT_MODEL`·`AI_INTENT_MODEL`·`AI_VISION_MODEL`)만 바꾸면 된다(NFR-005).
 - **평가**: `eval/`에 최종 평가 문항이 있다. `python eval/run_eval.py retrieval|masking`은 무료, `intent --live`·`rag --live`는 Groq를 호출한다.
 
 프론트 혼합 모드: `VITE_MOCK_DISABLE=session,chat,benefits,dataSources VITE_API_BASE_URL=http://localhost:8000 npm run dev`
@@ -260,4 +263,4 @@ DATA-02 원래 요구사항(국토교통부 XML Open API·월별 자동 수집, 
 - 응답에 `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`를 붙인다. 운영에서는 HTTPS와 `SESSION_COOKIE_SECURE=true`가 필요하다.
 
 ## 오픈소스 라이선스(주요 의존성)
-FastAPI(MIT), Starlette(BSD-3-Clause), Uvicorn(BSD-3-Clause), Pydantic·pydantic-settings(MIT), psycopg·psycopg-pool(LGPL-3.0), ChromaDB(Apache-2.0), PostgreSQL(PostgreSQL License), pytest(MIT), HTTPX(BSD-3-Clause), ONNX Runtime(MIT), Tokenizers(Apache-2.0), NumPy(BSD-3-Clause). 임베딩 모델 multilingual-e5-small(MIT). LLM은 GroqCloud에서 제공하는 Qwen 모델을 API로 호출한다(모델 파일 미포함). pgserver는 로컬 개발 전용(배포·CI 미사용)이며 패키지 메타데이터에 라이선스 표기가 없어 팀 확인이 필요하다.
+FastAPI(MIT), Starlette(BSD-3-Clause), Uvicorn(BSD-3-Clause), Pydantic·pydantic-settings(MIT), psycopg·psycopg-pool(LGPL-3.0), ChromaDB(Apache-2.0), PostgreSQL(PostgreSQL License), pytest(MIT), HTTPX(BSD-3-Clause), ONNX Runtime(MIT), Tokenizers(Apache-2.0), NumPy(BSD-3-Clause). 임베딩 모델 multilingual-e5-small(MIT). 로컬 OCR: RapidOCR(Apache-2.0), 한국어 인식 모델 PP-OCRv5 korean(PaddleOCR, Apache-2.0), Pillow(MIT-CMU), OpenCV headless(Apache-2.0), Shapely(BSD-3-Clause), pyclipper(MIT), OmegaConf(BSD), colorlog(MIT), PyYAML(MIT), six(MIT). LLM·VLM은 GroqCloud의 모델(gpt-oss·Qwen)을 API로 호출한다(모델 파일 미포함). pgserver는 로컬 개발 전용(배포·CI 미사용)이며 패키지 메타데이터에 라이선스 표기가 없어 팀 확인이 필요하다.
