@@ -307,7 +307,7 @@ export type FeedbackResponse = MockMeta & { saved: boolean }
 
 // ── 관리자 데이터 갱신 (FR-018, 계약 초안 미합의) ─────────────────────
 /** 갱신 대상 데이터 종류. 코드값은 미확정(DATA-01~07 대응 제안). */
-export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schools' | 'documents' | 'rent_csv' | 'admin_dongs'
+export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schools' | 'documents' | 'rent_csv' | 'admin_dongs' | 'benefits_index' | 'documents_index'
 
 export type AdminLoginRequest = { username: string; password: string }
 
@@ -324,7 +324,7 @@ export type AdminDatasetState = {
   dataset: AdminDatasetId
   dataId: string
   name: string
-  kind: 'structured' | 'document'
+  kind: 'structured' | 'document' | 'index'
   cycle: string
   runnable: boolean
   unavailableReason: string | null

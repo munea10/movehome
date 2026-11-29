@@ -233,10 +233,17 @@ def test_default_branch_availability():
     jobs = TestClient(create_app(make_settings(database_url=None))).app.state.jobs
     assert {d: jobs.unavailable(d) for d in DATASETS} == {
         "benefits": "KEY_NOT_CONFIGURED", "rent": "SOURCE_INQUIRY_PENDING", "stations": "FILE_SOURCE_MANUAL", "waste": "OPERATION_UNVERIFIED",
-        "schools": "OPEN_DEFECTS", "documents": "LICENSE_REVIEW_PENDING", "rent_csv": "CSV_SNAPSHOT_UNVERIFIED", "admin_dongs": "FILE_SOURCE_MANUAL",
+        "schools": "KEY_NOT_CONFIGURED", "documents": "LICENSE_REVIEW_PENDING", "rent_csv": "CSV_SNAPSHOT_UNVERIFIED", "admin_dongs": "FILE_SOURCE_MANUAL",
+        "benefits_index": "VECTOR_STORE_NOT_CONFIGURED", "documents_index": "LICENSE_REVIEW_PENDING",
     }
     keyed = TestClient(create_app(make_settings(database_url=None, data_go_kr_service_key="synthetic-key"))).app.state.jobs
     assert keyed.unavailable("benefits") is None and all(keyed.unavailable(d) for d in DATASETS if d != "benefits")
+    neis = TestClient(create_app(make_settings(database_url=None, neis_api_key="synthetic-neis-key"))).app.state.jobs
+    assert neis.unavailable("schools") is None  # DATA-05 결함 수정 후 인증키가 있으면 실행 가능
+    indexed = create_app(make_settings(database_url=None, chroma_persist_dir="unused-dir", embedding_dir=".local/models")).state.jobs
+    from app.embeddings import model_dir
+    expected = None if model_dir(".local/models").is_dir() else "VECTOR_STORE_NOT_CONFIGURED"
+    assert indexed.unavailable("benefits_index") == expected and indexed.unavailable("documents_index") == "LICENSE_REVIEW_PENDING"
 
 
 def test_success_and_failure_history_and_data_kept(make, account, db_conn):
@@ -442,3 +449,50 @@ def test_feedback_unavailable_db_does_not_break_other_routes():
     message_id = client.app.state.feedback.issue("other")
     assert client.post("/api/feedback", json={"messageId": message_id, "helpful": True}, headers=ORIGIN).status_code == 503
     assert client.get("/api/health/live").status_code == 200
+
+
+# ── 색인 작업(FR-018, 2026-11-29) ─────────────────────────────
+def test_benefit_index_job_creates_a_new_collection_and_keeps_existing(make, account, db_conn, tmp_path, monkeypatch):
+    import chromadb
+
+    from app import admin_jobs
+    from app.embeddings import DIMENSION
+    from tests.conftest import release_chroma
+    from tests.test_benefit_rag import ITEMS
+    from tests.fake_odcloud import KEY as ODCLOUD_KEY, FakeOdcloud
+    from app.collectors.benefits import collect
+    from app.collectors.odcloud import OdcloudClient
+    from pydantic import SecretStr
+
+    fake = FakeOdcloud()
+    fake.fill(ITEMS)
+    collect(db_conn, OdcloudClient(SecretStr(ODCLOUD_KEY), base_url=fake.url))
+    fake.close()
+    path = str(tmp_path / "chroma")
+    client = chromadb.PersistentClient(path=path)
+    client.create_collection("movehome_existing_keep", embedding_function=None).add(ids=["x"], embeddings=[[0.1] * DIMENSION])
+
+    class FakeEmbedder:
+        def __init__(self, *_a, **_k):
+            pass
+
+        def count(self, text, kind="passage"):
+            return len(text.split())
+
+        def embed_passages(self, texts):
+            return [[1.0] + [0.0] * (DIMENSION - 1) for _ in texts]
+
+    monkeypatch.setattr("app.embeddings.E5Embedder", FakeEmbedder)
+    monkeypatch.setattr("app.vector_store.connect_chroma", lambda **_k: client)
+    from tests.conftest import make_settings
+    settings = make_settings(chroma_persist_dir=path)
+    try:
+        web = make({"benefits_index": lambda conn, trigger: admin_jobs.build_benefit_index(settings, conn, trigger)})
+        headers = signed_in(web)
+        job = wait_done(web, job_of(web, headers, "benefits_index").json()["jobId"], timeout=30)
+        assert job["status"] == "succeeded" and job["processedCount"] > 0, job
+        names = [c.name for c in client.list_collections()]
+        assert "movehome_existing_keep" in names and client.get_collection("movehome_existing_keep").count() == 1
+        assert any(n.startswith("movehome_benefits_") for n in names)
+    finally:
+        release_chroma()

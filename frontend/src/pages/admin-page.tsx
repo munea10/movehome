@@ -22,7 +22,7 @@ const NOTICE_TEXT: Record<Exclude<AdminNotice, null>, string> = {
   'session-expired': '세션이 만료되어 관리자 화면의 로그인 상태와 실행 기록을 지웠어요. 다시 로그인해 주세요.',
   unauthorized: '인증이 풀렸거나 필요해요. 다시 로그인해 주세요.',
 }
-const KIND_TEXT = { structured: '정형 데이터 · DB 적재', document: '문서형 · 조각 분할·임베딩 후 벡터 DB 적재' } as const
+const KIND_TEXT = { structured: '정형 데이터 · DB 적재', document: '문서형 · 조각 분할·임베딩 후 벡터 DB 적재', index: '색인 · 새 후보 컬렉션 생성(서비스 색인 전환은 승인 후 설정 변경)' } as const
 
 const formatTime = (iso: string) =>
   new Intl.DateTimeFormat('ko-KR', {

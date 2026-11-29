@@ -8,7 +8,7 @@ export type AdminDataset = {
   name: string
   provider: string
   /** 정형 데이터는 RDB 적재, 문서형은 조각 분할·임베딩 후 Vector DB 적재(UC-008 4단계) */
-  kind: 'structured' | 'document'
+  kind: 'structured' | 'document' | 'index'
   cycle: string
 }
 
@@ -21,6 +21,8 @@ export const ADMIN_DATASETS: readonly AdminDataset[] = [
   { id: 'documents', dataId: 'DATA-07', name: '정착 안내 문서', provider: '부산광역시·구청 공개 안내문', kind: 'document', cycle: '이용 조건 확인 후 정기 수집' },
   { id: 'rent_csv', dataId: 'DATA-02-CSV', name: '전월세 실거래가 CSV(내부 검증용)', provider: '국토교통부 실거래가 공개시스템', kind: 'structured', cycle: '수동 내려받기' },
   { id: 'admin_dongs', dataId: 'ADM-01', name: '행정동 코드·경계', provider: '행정안전부 · 국가데이터처(SGIS)', kind: 'structured', cycle: '변경 시' },
+  { id: 'benefits_index', dataId: 'DATA-01', name: '혜택 근거 색인(벡터, 새 후보 컬렉션)', provider: '로컬 임베딩 · ChromaDB', kind: 'index', cycle: '혜택 갱신 후 수동' },
+  { id: 'documents_index', dataId: 'DATA-07', name: '정착 문서 색인(벡터)', provider: '로컬 임베딩 · ChromaDB', kind: 'index', cycle: '승인 문서 갱신 후 수동' },
 ]
 
 export const datasetName = (id: AdminDatasetId) => ADMIN_DATASETS.find((dataset) => dataset.id === id)?.name ?? id

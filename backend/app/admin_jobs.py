@@ -40,6 +40,9 @@ DATASETS: dict[str, JobSpec] = {s.dataset: s for s in (
     JobSpec("documents", "DATA-07", "정착 안내 문서", "document", "승인된 문서 갱신 시"),
     JobSpec("rent_csv", "DATA-02-CSV", "전월세 실거래가 CSV(내부 검증용)", "structured", "수동 내려받기"),
     JobSpec("admin_dongs", "ADM-01", "행정동 코드·경계", "structured", "변경 시"),
+    # 색인(FR-018): 새 후보 컬렉션을 만든다. 서비스가 쓰는 색인을 바꾸는 것은 설정 변경(사람 승인)으로만 한다.
+    JobSpec("benefits_index", "DATA-01", "혜택 근거 색인(벡터, 새 후보 컬렉션)", "index", "혜택 갱신 후 수동"),
+    JobSpec("documents_index", "DATA-07", "정착 문서 색인(벡터)", "index", "승인 문서 갱신 후 수동"),
 )}
 
 # 실행 불가 사유(화면 문구). 코드는 대문자·숫자·밑줄.
@@ -52,7 +55,9 @@ UNAVAILABLE_TEXT = {
     "OPEN_DEFECTS": "미해결 결함(좌표 누적 이동·주소 표기 변경·타 지역 주소 검증)이 있어 재수집을 막아 두었어요.",
     "OPERATION_UNVERIFIED": "운영 검증 전이라 갱신을 막아 두었어요(지역 적용 판정 결함 2건 미해결, 공식 파일 수동 내려받기 필요).",
     "CSV_SNAPSHOT_UNVERIFIED": "내부 검증용 CSV이며 스냅숏 교체 전 완전성·이용 조건 확인이 필요해 실행하지 않아요(CLI 수동).",
+    "VECTOR_STORE_NOT_CONFIGURED": "벡터 저장소(ChromaDB)나 로컬 임베딩 모델이 설정되지 않아 색인을 만들 수 없어요.",
 }
+BENEFIT_INDEX_LOCK_ID = 7_201_601
 
 Runner = Callable[[psycopg.Connection, str], None]
 
@@ -66,8 +71,8 @@ def default_runners(settings) -> tuple[dict[str, Runner], dict[str, str]]:
         "rent": "SOURCE_INQUIRY_PENDING",  # DATA-02 Open API HTTP_ERROR 04 미해결
         "stations": "FILE_SOURCE_MANUAL",  # 공식 파일 2개 내려받기(fetch) 후 수동 수집
         "waste": "OPERATION_UNVERIFIED",
-        "schools": "OPEN_DEFECTS",  # DATA-05 잔여 결함 3건
         "documents": "LICENSE_REVIEW_PENDING",  # 공공누리·RAG 원천 이용 승인 대기(색인도 같음)
+        "documents_index": "LICENSE_REVIEW_PENDING",  # 사람 이용 승인 기록 0건(docs/RAG_LICENSE_REVIEW.md)
         "rent_csv": "CSV_SNAPSHOT_UNVERIFIED",
         "admin_dongs": "FILE_SOURCE_MANUAL",
     }
@@ -82,7 +87,44 @@ def default_runners(settings) -> tuple[dict[str, Runner], dict[str, str]]:
             collector.collect(conn, OdcloudClient(key), trigger=trigger)
 
         runners["benefits"] = benefits
+    # DATA-05: 잔여 결함(좌표 누적 이동·주소 표기 변경·타 지역 주소)은 363b59a·0015에서 고쳤다. NEIS 인증키가 있을 때만 실행한다.
+    if settings.neis_api_key is None:
+        blocked["schools"] = "KEY_NOT_CONFIGURED"
+    else:
+        neis_key = settings.neis_api_key
+
+        def schools(conn: psycopg.Connection, trigger: str) -> None:
+            from app.collectors import schools as collector
+            from app.collectors.neis import NeisClient
+            collector.collect(conn, NeisClient(neis_key), trigger=trigger)
+
+        runners["schools"] = schools
+    from app.embeddings import model_dir
+    model_ready = model_dir(settings.embedding_dir).is_dir()
+    if not (settings.chroma_host or settings.chroma_persist_dir) or not model_ready:
+        blocked["benefits_index"] = "VECTOR_STORE_NOT_CONFIGURED"
+    else:
+        runners["benefits_index"] = lambda conn, trigger: build_benefit_index(settings, conn, trigger)
     return runners, blocked
+
+
+def build_benefit_index(settings, conn: psycopg.Connection, trigger: str) -> None:
+    """현재 혜택(DATA-01)으로 새 혜택 근거 컬렉션을 만든다. 기존 컬렉션·서비스 설정(BENEFIT_COLLECTION)은 바꾸지 않는다."""
+    from datetime import datetime
+
+    from app import benefit_rag
+    from app.embeddings import E5Embedder
+    from app.vector_store import connect_chroma
+
+    def work(c: psycopg.Connection):
+        client = connect_chroma(host=settings.chroma_host, port=settings.chroma_port, persist_dir=settings.chroma_persist_dir)
+        if client is None:
+            raise CollectError("VECTOR_STORE_NOT_CONFIGURED")
+        name, chunks = benefit_rag.build_index(c, client, E5Embedder(settings.embedding_dir), now=datetime.now())
+        logger.info("benefit_index_built collection=%s chunks=%d", name, chunks)
+        return chunks, None
+
+    locked_job(conn, "benefits_index", trigger, BENEFIT_INDEX_LOCK_ID, work)
 
 
 class JobUnavailable(Exception):
