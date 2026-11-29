@@ -29,10 +29,14 @@ class Settings(BaseSettings):
     # AI(COMP-12). 제공자·모델은 설정으로 바꾼다. 키는 로그·오류·응답에 출력하지 않는다.
     groq_api_key: SecretStr | None = None
     ai_base_url: str = "https://api.groq.com/openai/v1"
-    ai_text_model: str = "qwen/qwen3.8-27b"
-    ai_intent_model: str = "qwen/qwen3.8-27b"
-    # 모델이 지원하는 추론 설정. 빈 값이면 보내지 않는다(모델을 바꿀 때 조정).
-    ai_reasoning_effort: str | None = "none"
+    # 텍스트(의도 분류·인용 단위 선택)와 사진(VLM)을 따로 설정한다. 기본값은 Groq 공식 문서 기준 후보이며 팀 확정 전이다.
+    # openai/gpt-oss-20b: 엄격한 json_schema 지원. qwen/qwen3.8-27b: 사진 입력 지원, Groq에서 Preview(운영 비권장·DPA의 Beta 제외 조항 확인 필요).
+    ai_text_model: str = "openai/gpt-oss-20b"
+    ai_intent_model: str = "openai/gpt-oss-20b"
+    ai_vision_model: str = "qwen/qwen3.8-27b"
+    # 모델이 지원하는 추론 설정(app/ai.reasoning_params가 모델별로 바꾼다). 빈 값이면 보내지 않는다.
+    ai_reasoning_effort: str | None = "low"
+    ai_vision_reasoning_effort: str | None = "none"
     # Groq 콘솔의 Zero Data Retention을 켠 것을 사람이 확인했을 때만 true. 운영에서는 true가 아니면 AI 상담을 열지 않는다.
     ai_zero_retention_confirmed: bool = False
     # 로컬 임베딩 모델 위치(Git 제외)와 검색 기준
@@ -45,6 +49,14 @@ class Settings(BaseSettings):
     benefit_min_score: float = Field(0.86, ge=0, le=1)
     # 사진 분석(FR-012~014). 사람이 켜야 하며, 켜도 로컬 비식별화·제공자 ZDR이 확인되지 않으면 외부로 보내지 않는다(app/vision.py).
     image_analysis_enabled: bool = False
+    # 로컬 OCR(app/ocr.py). 켜면 외부 전송이 막힌 동안 사진을 이 컴퓨터 안에서만 읽는다(안내문 항목 추출·질문 글의 물품 이름).
+    image_local_ocr_enabled: bool = False
+    ocr_model_dir: str = ".local/models/ocr"
+    ocr_min_confidence: float = Field(0.8, ge=0.5, le=1)  # 외부 전송 전: 이보다 낮은 줄이 하나라도 있으면 보내지 않는다
+    ocr_local_min_confidence: float = Field(0.7, ge=0.3, le=1)  # 로컬 결과: 이보다 낮은 줄은 결과에 쓰지 않는다
+    # 사진 외부(VLM) 전송 승인. 로컬 OCR은 얼굴·서명·이름·주소를 찾지 못하므로 팀 제작 합성 이미지만 쓰는 검증 환경에서 B가 켠다.
+    image_external_approved: bool = False
+    ai_vision_response_format: Literal["json_schema", "json_object"] = "json_schema"
 
     # 관리자(NFR-007, FR-018). 기본 비활성. 켜도 CLI(create-admin)로 만든 활성 계정이 없으면 비활성으로 본다. 기본 계정·비밀번호 없음.
     admin_enabled: bool = False
@@ -102,7 +114,7 @@ class Settings(BaseSettings):
     def _blank_key(cls, value: SecretStr | None) -> SecretStr | None:
         return value if value and value.get_secret_value().strip() else None
 
-    @field_validator("ai_reasoning_effort")
+    @field_validator("ai_reasoning_effort", "ai_vision_reasoning_effort")
     @classmethod
     def _blank_effort(cls, value: str | None) -> str | None:
         return value.strip() or None if value else None

@@ -26,7 +26,8 @@ from .admin_jobs import JobManager
 from .feedback import FeedbackSigner
 from .map_service import MapService
 from .scheduler import Scheduler
-from .vision import ImageAnalyzer
+from .ocr import LocalOcr
+from .vision import ImageAnalyzer, OcrRedactor
 from .vector_store import VectorStore, connect_chroma
 
 logger = logging.getLogger("movehome")
@@ -108,7 +109,7 @@ async def _schedule_forever(scheduler, interval_s: int) -> None:
 
 def create_app(settings: Settings | None = None, *, database: Database | None = None, sessions: SessionStore | None = None,
                ai_provider: TextProvider | None = None, embedder=None, image_provider=None, image_redactor=None,
-               waste_rules=None, job_runners=None, job_blocked=None) -> FastAPI:
+               waste_rules=None, job_runners=None, job_blocked=None, local_ocr=None) -> FastAPI:
     settings = settings or get_settings()
     configure_logging(settings.log_level)
     db = database or Database(
@@ -168,15 +169,24 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
         embedder=embedder,
     )
 
-    # 사진 분석(COMP-08). 실제 VLM 제공자·로컬 비식별화는 아직 없다(시험에서만 주입). 기본은 외부 전송 차단.
+    # 사진 분석(COMP-08). 외부 VLM 전송은 기본 차단(app/vision.py blocked_reason).
     # 답변 ID 서명(FR-019). 키가 없으면 프로세스마다 새로 만든다.
     key = settings.feedback_signing_key.get_secret_value().encode() if settings.feedback_signing_key else None
     app.state.feedback = FeedbackSigner(key)
     if waste_rules is None and db.configured:
         from .waste_guide import DbWasteRules
         waste_rules = DbWasteRules(db)  # DATA-04 실제 저장 규칙(읽기만). 외부 VLM은 계속 차단된다.
+    # 로컬 OCR(app/ocr.py): 모델 파일이 있고 IMAGE_LOCAL_OCR_ENABLED=true일 때 외부 전송 없이 분석한다.
+    ocr = local_ocr if local_ocr is not None else LocalOcr(settings.ocr_model_dir)
+    if image_redactor is None:
+        image_redactor = OcrRedactor(ocr, approved=settings.image_external_approved, min_confidence=settings.ocr_min_confidence)
+    if image_provider is None and isinstance(provider, GroqProvider) and settings.image_external_approved:
+        from .vision_provider import GroqVisionProvider
+        image_provider = GroqVisionProvider(provider, model=settings.ai_vision_model, reasoning_effort=settings.ai_vision_reasoning_effort,
+                                            zero_retention_confirmed=settings.ai_zero_retention_confirmed,
+                                            response_format=settings.ai_vision_response_format)
     app.state.image = ImageAnalyzer(settings, provider=image_provider, redactor=image_redactor, waste_rules=waste_rules,
-                                    signer=app.state.feedback)
+                                    signer=app.state.feedback, local_ocr=ocr)
 
     # 관리자(NFR-007·FR-018). 기본 비활성. 실행할 수 있는 수집 작업은 admin_jobs.DATASETS의 고정 목록뿐이다.
     app.state.admin_auth = AdminAuth(settings, db)

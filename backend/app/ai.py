@@ -64,6 +64,19 @@ class TextProvider(Protocol):
     ) -> dict: ...
 
 
+# 모델별 추론 설정(Groq 공식 문서 2026-11-29 확인). gpt-oss는 reasoning_effort가 low·medium·high뿐이고 reasoning_format을 받지 않으며
+# include_reasoning=false로 추론 내용을 응답에서 뺀다. Qwen 3.8은 none(추론 끔)을 받고 JSON 모드에서는 reasoning_format이 parsed·hidden이어야 한다.
+_GPT_OSS_EFFORTS = ("low", "medium", "high")
+
+
+def reasoning_params(model: str, effort: str | None) -> dict:
+    if not effort:
+        return {}
+    if model.startswith("openai/gpt-oss"):
+        return {"reasoning_effort": effort if effort in _GPT_OSS_EFFORTS else "low", "include_reasoning": False}
+    return {"reasoning_effort": effort, "reasoning_format": "hidden"}
+
+
 def _cancel_error(exc: Cancelled) -> "AIError":
     return AIError("cancelled" if exc.reason == "cancelled" else "timeout")
 
@@ -129,9 +142,7 @@ class GroqProvider:
             "model": model, "messages": list(messages), "temperature": 0, "max_completion_tokens": max_tokens,
             "response_format": {"type": "json_schema", "json_schema": {"name": purpose, "strict": True, "schema": schema}},
         }
-        if self._reasoning_effort:
-            # 내부 추론을 끄고, 남더라도 응답에 넣지 않게 한다.
-            body |= {"reasoning_effort": self._reasoning_effort, "reasoning_format": "hidden"}
+        body |= reasoning_params(model, self._reasoning_effort)
         if outbound_has_sensitive(messages):
             # 앞 단계에서 가리지 못한 번호가 있으면 보내지 않는다(재시도하지 않음).
             logger.error("ai_blocked purpose=%s reason=sensitive", purpose)

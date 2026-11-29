@@ -5,6 +5,8 @@ python eval/run_eval.py masking          # 마스킹 10건
 python eval/run_eval.py intent --live    # 의도 40문항(최소 40회 호출)
 python eval/run_eval.py rag --live       # 상담 30문항(약 60회 호출)
 python eval/run_eval.py rag --fake       # 외부 호출 없이 평가 도구 자체를 점검(가짜 제공자, 점수는 의미 없음)
+python eval/run_eval.py notice --local   # 합성 안내문 15장 기한 추출, 로컬 OCR만(외부 전송 없음)
+python eval/run_eval.py notice --live    # 같은 15장을 실제 VLM으로(AI 검증 환경·B 승인 필요, 15~30회 호출)
 
 판정 기준(원본 요구사항): 출처 일치 24/30 이상(AI-REQ-01), 의도 34/40 이상(AI-REQ-05), 정상 응답 10초 이내 27/30 이상(NFR-001), 마스킹 10/10(AI-REQ-03).
 - 출처 일치는 "실제로 답한 문항의 출처가 모두 정답 문서"인 문항 수다. 검색 포함률·근거 없음 정답·의미 정확성과 따로 센다.
@@ -26,7 +28,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 sys.stdout.reconfigure(encoding="utf-8", errors="replace")
 
-THRESHOLDS = {"source": (24, 30), "intent": (34, 40), "latency": (27, 30), "masking": (10, 10)}
+THRESHOLDS = {"source": (24, 30), "intent": (34, 40), "latency": (27, 30), "masking": (10, 10), "notice": (12, 15)}
 LATENCY_S = 10.0
 
 
@@ -198,7 +200,8 @@ def verify_frozen(name: str) -> None:
 
 
 def run(kind: str, *, fake: bool, pause: float, record: Path | None, grades: Path | None = None) -> dict:
-    from fastapi.testclient import TestClient
+    # 상담은 세션 시작·세대 머리글이 있어야 받는다(C2 5차). 프런트와 같은 절차를 밟는 시험 클라이언트를 쓴다.
+    from tests.session_client import SessionTestClient as TestClient
 
     from app.config import get_settings
     from app.main import create_app
@@ -238,6 +241,54 @@ def run(kind: str, *, fake: bool, pause: float, record: Path | None, grades: Pat
     return result
 
 
+def notice(*, live: bool, record: Path | None) -> dict:
+    """AI-REQ-04 합성 안내문 15장 기한 추출. --local은 로컬 OCR만(외부 전송 없음), --live는 승인된 검증 환경의 실제 VLM."""
+    from eval.notice_images import deadline_ok, load, render
+    from tests.images import multipart
+    from tests.session_client import SessionTestClient
+
+    from app.config import get_settings
+    from app.main import create_app
+
+    settings = get_settings()
+    if live:
+        verify_frozen("notice_15")
+        app = create_app(settings)
+        reason = app.state.image.blocked_reason()
+        if reason is not None:
+            raise SystemExit(f"실제 VLM 평가 불가: 전송 차단({reason}). AI 검증 환경(.env.ai-verify)과 B의 승인이 필요합니다.")
+    else:
+        # 로컬 OCR만 쓴다. DB·외부 제공자에 연결하지 않는다.
+        settings = settings.model_copy(update={"database_url": None, "groq_api_key": None, "image_analysis_enabled": True,
+                                               "image_local_ocr_enabled": True, "image_external_approved": False, "app_env": "development"})
+        app = create_app(settings)
+        if not app.state.image.local_available:
+            raise SystemExit("로컬 OCR 모델이 없습니다(OCR_MODEL_DIR). README의 OCR 설치 절차를 따르세요.")
+    rows, ok, times = [], 0, []
+    with SessionTestClient(app) as client:
+        for item in load():
+            body, ctype = multipart([("image", "upload.png", "image/png", render(item)), ("query", None, None, "안내문 기한 알려줘".encode())])
+            started = time.monotonic()
+            response = client.post("/api/chat/image", content=body, headers={"Content-Type": ctype})
+            seconds = time.monotonic() - started
+            times.append(seconds)
+            data = response.json()
+            got = (data.get("notice") or {}).get("deadline") if response.status_code == 200 else None
+            hit = deadline_ok(got, item["deadline"])
+            ok += hit
+            items_found = (data.get("notice") or {}).get("items") or []
+            rows.append({"id": item["id"], "status": response.status_code, "seconds": round(seconds, 2), "deadline": got, "deadline_ok": hit,
+                         "items": items_found, "items_expected": item["items"], "mode": data.get("analysisMode")})
+            print("O" if hit else "X", f"{seconds:.1f}s", response.status_code, item["id"], "|", got, "|", items_found)
+    within = sum(t <= 20.0 for t in times)
+    result = {"모드": "실제 VLM" if live else "로컬 OCR(외부 전송 없음, 자체 평가)", "기한 일치": f"{ok}/15 {_pass(ok, 'notice')}",
+              "20초 이내": f"{within}/15"}
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    if record is not None:
+        record.write_text(json.dumps({"kind": "notice", "live": live, "summary": result, "items": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return result
+
+
 class _FakeProvider:
     """평가 도구 점검용: 언제나 정착 상담·첫 인용 단위를 고른다(점수는 의미 없음)."""
 
@@ -257,6 +308,8 @@ if __name__ == "__main__":
         retrieval()
     elif command == "masking":
         masking()
+    elif command == "notice" and ("--local" in sys.argv or "--live" in sys.argv):
+        notice(live="--live" in sys.argv, record=record)
     elif command in ("intent", "rag") and ("--live" in sys.argv or "--fake" in sys.argv):
         run(command, fake="--fake" in sys.argv, pause=4.0 if command == "intent" else 20.0, record=record, grades=grades)
     else:

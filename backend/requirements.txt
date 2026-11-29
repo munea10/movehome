@@ -10,3 +10,13 @@ httpx==0.28.1
 numpy==2.5.5
 onnxruntime==1.32.0
 tokenizers==0.23.3
+# 로컬 OCR(사진 비식별화·로컬 판독, app/ocr.py). rapidocr가 함께 설치하는 패키지를 고정한다. 모델 파일은 따로 받는다(.local/models/ocr).
+rapidocr==3.10.0
+pillow==13.0.0
+opencv-python-headless==5.1.0.95
+pyclipper==1.4.0
+shapely==2.2.0
+omegaconf==2.4.0
+colorlog==6.12.0
+PyYAML==6.0.4
+six==1.17.0

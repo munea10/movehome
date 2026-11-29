@@ -67,6 +67,14 @@ def test_request_shape_and_usage():
     assert (provider.usage.requests, provider.usage.prompt_tokens, provider.usage.completion_tokens) == (1, 11, 3)
 
 
+def test_reasoning_params_follow_model_family():
+    from app.ai import reasoning_params
+    assert reasoning_params("openai/gpt-oss-20b", "low") == {"reasoning_effort": "low", "include_reasoning": False}
+    assert reasoning_params("openai/gpt-oss-20b", "none") == {"reasoning_effort": "low", "include_reasoning": False}
+    assert reasoning_params("qwen/qwen3.8-27b", "none") == {"reasoning_effort": "none", "reasoning_format": "hidden"}
+    assert reasoning_params("openai/gpt-oss-20b", None) == {}
+
+
 def test_reasoning_options_can_be_turned_off_for_other_models():
     server = Server(reply(OK))
     call(server.provider(reasoning_effort=None), server)

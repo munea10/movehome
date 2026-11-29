@@ -29,6 +29,8 @@ from app.cancel import Busy, CallScope, Cancelled, WorkPool
 from app.config import Settings
 from app.feedback import FeedbackSigner
 from app.image_input import ValidatedImage
+from app.ocr import LocalOcr, OcrUnavailable, classify_local, decode, item_from_query, notice_from_lines
+from app.ocr import redact as ocr_redact
 from app.privacy import HIDDEN, mask_sensitive
 from app.waste_guide import VISION_CATEGORIES, UnavailableWasteRules, WasteRuleSource, build
 
@@ -100,6 +102,27 @@ class NoLocalRedactor:
 
     def redact(self, image: ValidatedImage, deadline: float) -> Redaction:
         raise RedactionUnavailable()
+
+
+class OcrRedactor:
+    """로컬 OCR(app/ocr.py)로 개인정보 줄을 가린 사본을 만든다. 얼굴·서명·이름·주소는 찾지 못하므로
+    B가 IMAGE_EXTERNAL_APPROVED(팀 제작 합성 이미지 검증 환경)를 켰을 때만 신뢰할 수 있다고 본다."""
+
+    def __init__(self, ocr: LocalOcr, *, approved: bool, min_confidence: float):
+        self._ocr = ocr
+        self._approved = approved
+        self._min_confidence = min_confidence
+
+    @property
+    def reliable(self) -> bool:
+        return self._approved and self._ocr.available
+
+    def redact(self, image: ValidatedImage, deadline: float) -> Redaction:
+        try:
+            result = ocr_redact(image, self._ocr, min_confidence=self._min_confidence)
+        except OcrUnavailable:
+            raise RedactionUnavailable() from None
+        return Redaction(OutboundImage("jpeg", result.width, result.height, result.data, result.regions), result.lines, result.regions)
 
 
 class VisionProvider(Protocol):
@@ -183,9 +206,11 @@ class ImageAnalyzer:
     def __init__(
         self, settings: Settings, *, provider: VisionProvider | None = None, redactor: LocalRedactor | None = None,
         waste_rules: WasteRuleSource | None = None, clock: Callable[[], float] = time.monotonic, max_parallel: int = 2,
-        signer: FeedbackSigner | None = None,
+        signer: FeedbackSigner | None = None, local_ocr: LocalOcr | None = None,
     ):
         self._settings = settings
+        # 외부 전송이 막혀 있을 때 이 컴퓨터 안에서만 분석한다(IMAGE_LOCAL_OCR_ENABLED). 없으면 지금처럼 503.
+        self._local = local_ocr
         self._provider = provider
         self._redactor = redactor or NoLocalRedactor()
         self._waste = waste_rules or UnavailableWasteRules()
@@ -223,6 +248,9 @@ class ImageAnalyzer:
     def _analyze(self, image: ValidatedImage, query: str | None, district: str | None, scope: CallScope) -> dict:
         reason = self.blocked_reason()
         if reason is not None:
+            if reason != "disabled" and self.local_available:
+                logger.info("image_local reason=%s", reason)
+                return self._analyze_local(image, query, district, scope)
             logger.warning("image_blocked reason=%s", reason)
             raise AIError("blocked")
         masked = False
@@ -248,7 +276,50 @@ class ImageAnalyzer:
             # 이 코드가 가진 외부 전송용 사본은 성공·실패·취소 모두 0으로 덮어쓴다(변경 가능한 버퍼일 때. bytes는 참조만 버린다).
             if isinstance(redaction.image.data, bytearray):
                 redaction.image.data[:] = bytes(len(redaction.image.data))
-        return self._build(data, Grounding(redaction.text_lines), district, masked or redaction.findings > 0)
+        return self._build(data, Grounding(redaction.text_lines), district, masked or redaction.findings > 0) | {"analysisMode": "vlm"}
+
+    @property
+    def local_available(self) -> bool:
+        return bool(self._settings.image_local_ocr_enabled and self._local is not None and self._local.available)
+
+    def _analyze_local(self, image: ValidatedImage, query: str | None, district: str | None, scope: CallScope) -> dict:
+        """외부 전송 없이 로컬 OCR 결과만으로 답한다. 값은 마스킹한 OCR 원문 그대로이며 신뢰도가 낮은 줄은 쓰지 않는다."""
+        question = mask_sensitive(query) if query else None
+        masked = question != query if query else False
+        scope.check()
+        rgb = decode(image)
+        try:
+            lines = self._local.read(rgb)
+        except OcrUnavailable:
+            logger.warning("image_blocked reason=local_ocr_failed")
+            raise AIError("blocked") from None
+        finally:
+            rgb.fill(0)
+        scope.check()
+        floor = self._settings.ocr_local_min_confidence
+        good = []
+        for line in lines:
+            if line.score < floor:
+                continue
+            hidden = mask_sensitive(line.text)
+            masked = masked or hidden != line.text
+            good.append(hidden)
+        kind = classify_local(good, question)
+        data: dict = {"imageType": kind, "readable": bool(good) or kind == "waste", "notice": None, "waste": None}
+        if kind == "notice":
+            notice = notice_from_lines(good)
+            data["notice"] = {
+                "title": notice["title"][:MAX_TITLE] if notice["title"] else None,
+                "keyPoints": [p[:MAX_POINT] for p in notice["keyPoints"]][:MAX_POINTS],
+                "deadline": notice["deadline"][:MAX_DEADLINE] if notice["deadline"] else None,
+                "items": [i[:MAX_ITEM] for i in notice["items"]][:MAX_ITEMS],
+            }
+        elif kind == "waste":
+            item, category = item_from_query(question)
+            data["waste"] = {"itemName": item, "category": category}
+        if not valid_output(data):
+            raise AIError("bad_response")
+        return self._build(data, Grounding(tuple(good)), district, masked) | {"analysisMode": "local"}
 
     def _call(self, payload: dict, image: OutboundImage, scope: CallScope) -> dict:
         provider = self._provider

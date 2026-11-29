@@ -354,7 +354,8 @@ def demo_settings(env_file: Path = ENV_DEMO, environ=None):
                       ("BENEFIT_COLLECTION", bool(s.benefit_collection)),
                       ("GROQ_API_KEY", s.groq_api_key is not None), ("AI_ZERO_RETENTION_CONFIRMED", s.ai_zero_retention_confirmed),
                       ("KAKAO_REST_API_KEY", s.kakao_rest_api_key is not None), ("KAKAO_LOCAL_ENABLED", s.kakao_local_enabled),
-                      ("IMAGE_ANALYSIS_ENABLED", s.image_analysis_enabled), ("ADMIN_ENABLED", s.admin_enabled),
+                      ("IMAGE_ANALYSIS_ENABLED", s.image_analysis_enabled), ("IMAGE_EXTERNAL_APPROVED", s.image_external_approved),
+                      ("ADMIN_ENABLED", s.admin_enabled),
                       ("SCHEDULER_ENABLED", s.scheduler_enabled), ("NEIS_API_KEY", s.neis_api_key is not None),
                       ("DATA_GO_KR_SERVICE_KEY", s.data_go_kr_service_key is not None)):
         if bad:
@@ -365,11 +366,23 @@ def demo_settings(env_file: Path = ENV_DEMO, environ=None):
     return s
 
 
-def serve(port: int) -> None:
+def local_ocr_settings(s):
+    """--local-ocr: 검사를 모두 통과한 설정에서 사진 로컬 판독만 켠다(외부 전송 경로가 없을 때만). 설정 파일은 바꾸지 않는다."""
+    from app.ocr import LocalOcr
+    if s.groq_api_key is not None or s.image_external_approved or s.ai_zero_retention_confirmed:
+        raise Abort("로컬 사진 판독은 외부 AI 설정이 모두 꺼져 있을 때만 켤 수 있습니다.")
+    if not LocalOcr(s.ocr_model_dir).available:
+        raise Abort("로컬 OCR 모델이 없습니다(README의 OCR 설치 절차).")
+    return s.model_copy(update={"image_analysis_enabled": True, "image_local_ocr_enabled": True})
+
+
+def serve(port: int, local_ocr: bool = False) -> None:
     if not 1024 <= port <= 65535:
         raise Abort("포트는 1024~65535")
     os.chdir(BACKEND)
     s = demo_settings()
+    if local_ocr:
+        s = local_ocr_settings(s)
     url = s.database_url.get_secret_value()
     with demo_conn(url=url, read_only=True) as conn:  # 서버와 같은 설정 값으로 실제 대상(DB·계정·비슈퍼유저) 읽기 전용 확인
         db = conn.info.dbname
@@ -378,7 +391,8 @@ def serve(port: int) -> None:
     app = create_app(s)  # 확인한 설정 객체 그대로 서버에 넘긴다(다시 읽지 않음)
     print(f"시연 서버: http://127.0.0.1:{port} 연결 DB={db}, 계정={DEMO}, APP_ENV={s.app_env}, "
           f"전월세 CSV(내부 검증용)={'사용' if s.rent_csv_internal_enabled else '안 씀'}; "
-          "Chroma·카카오 REST·Groq·VLM·관리자·예약 수집·혜택 RAG 꺼짐", flush=True)
+          "Chroma·카카오 REST·Groq·VLM·관리자·예약 수집·혜택 RAG 꺼짐; "
+          f"사진 로컬 판독(외부 전송 없음)={'켬' if s.image_local_ocr_enabled else '끔'}", flush=True)
     import uvicorn
     uvicorn.run(app, host="127.0.0.1", port=port, workers=1, reload=False)
 
@@ -393,6 +407,7 @@ def main() -> int:
     sub.add_parser("check")
     serve_p = sub.add_parser("serve")
     serve_p.add_argument("--port", type=int, default=8000)
+    serve_p.add_argument("--local-ocr", action="store_true", help="사진을 이 컴퓨터 안에서만 OCR로 읽는다(외부 전송 없음)")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
         sys.stdout.reconfigure(errors="replace")
@@ -406,7 +421,7 @@ def main() -> int:
         elif args.command == "check":
             check()
         else:
-            serve(args.port)
+            serve(args.port, args.local_ocr)
     except Abort as exc:
         print(f"중단: {exc}", file=sys.stderr)
         return 2

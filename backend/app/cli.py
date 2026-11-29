@@ -2,6 +2,7 @@
 
 python -m app.cli create-admin --username <아이디>
 python -m app.cli models download                  # 로컬 임베딩 모델(고정 revision) 내려받기
+python -m app.cli models download-ocr              # 로컬 OCR 한국어 인식 모델(SHA-256 고정) 내려받기
 python -m app.cli collect documents                # DATA-07 정착 안내 문서와 법제처 보충 자료 수집
 python -m app.cli index documents [--force]        # 문서를 새 컬렉션에 색인하고 확인되면 검색 대상으로 전환
 python -m app.cli index benefits                   # DATA-01 혜택 원문을 새 혜택 전용 컬렉션에 색인(자동 전환 없음, DB 읽기 전용)
@@ -727,6 +728,41 @@ def download_models() -> int:
     return 0
 
 
+OCR_FILES = (
+    ("korean_PP-OCRv5_rec_mobile.onnx", "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/onnx/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile.onnx",
+     "cd6e2ea50f6943ca7271eb8c56a877a5a90720b7047fe9c41a2e541a25773c9b"),
+    ("ppocrv5_korean_dict.txt", "https://www.modelscope.cn/models/RapidAI/RapidOCR/resolve/v3.10.0/paddle/PP-OCRv5/rec/korean_PP-OCRv5_rec_mobile/ppocrv5_korean_dict.txt",
+     "a88071c68c01707489baa79ebe0405b7beb5cca229f4fc94cc3ef992328802d7"),
+)
+
+
+def download_ocr_models() -> int:
+    """RapidOCR 3.10 공식 배포 목록의 한국어 인식 모델(SHA-256은 rapidocr/default_models.yaml과 같음)과 문자 사전."""
+    import hashlib
+
+    import httpx
+    target = Path(get_settings().ocr_model_dir)
+    target.mkdir(parents=True, exist_ok=True)
+    for name, url, sha in OCR_FILES:
+        path = target / name
+        if path.is_file() and hashlib.sha256(path.read_bytes()).hexdigest() == sha:
+            print(f"이미 있음: {name}")
+            continue
+        try:
+            response = httpx.get(url, follow_redirects=True, timeout=120)
+            response.raise_for_status()
+        except httpx.HTTPError as exc:
+            print(f"OCR 모델 내려받기 실패({type(exc).__name__})", file=sys.stderr)
+            return 1
+        if hashlib.sha256(response.content).hexdigest() != sha:
+            print(f"OCR 모델 해시 불일치: {name}(저장하지 않음)", file=sys.stderr)
+            return 1
+        path.write_bytes(response.content)
+        print(f"받음: {name}")
+    print(f"OCR 모델 준비 완료: {target}")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="python -m app.cli")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -757,7 +793,7 @@ def main(argv: list[str] | None = None) -> int:
     index.add_argument("dataset", choices=["documents", "benefits"])
     index.add_argument("--force", action="store_true", help="내용이 같아도 새 컬렉션에 다시 만든다")
     models = sub.add_parser("models", help="로컬 모델")
-    models.add_argument("action", choices=["download"])
+    models.add_argument("action", choices=["download", "download-ocr"])
     q = sub.add_parser("query", help="저장된 역·배출 규칙 조회")
     q.add_argument("kind", choices=["stations-summary", "stations-nearest", "waste-coverage", "waste-rules"])
     q.add_argument("--lat", type=float)
@@ -807,7 +843,7 @@ def main(argv: list[str] | None = None) -> int:
     if args.command == "index":
         return index_documents(args.force) if args.dataset == "documents" else index_benefits()
     if args.command == "models":
-        return download_models()
+        return download_ocr_models() if args.action == "download-ocr" else download_models()
     if args.command == "query":
         if args.kind == "stations-nearest" and (args.lat is None or args.lng is None):
             print("--lat과 --lng가 필요합니다.", file=sys.stderr)

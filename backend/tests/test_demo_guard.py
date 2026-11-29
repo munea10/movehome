@@ -105,7 +105,7 @@ def test_unsafe_database_targets_are_refused_before_connecting(demo, tmp_path, u
 @pytest.mark.parametrize("change", [
     {"CHROMA_HOST": "10.0.0.6"}, {"CHROMA_HOST": "127.0.0.1"}, {"CHROMA_PERSIST_DIR": "C:/movehome/chroma"},
     {"BENEFIT_COLLECTION": "movehome_benefits"}, {"GROQ_API_KEY": "gsk_synthetic_key_0000"}, {"AI_ZERO_RETENTION_CONFIRMED": "true"},
-    {"KAKAO_REST_API_KEY": "synthetic"}, {"KAKAO_LOCAL_ENABLED": "true"}, {"IMAGE_ANALYSIS_ENABLED": "true"},
+    {"KAKAO_REST_API_KEY": "synthetic"}, {"KAKAO_LOCAL_ENABLED": "true"}, {"IMAGE_ANALYSIS_ENABLED": "true"}, {"IMAGE_EXTERNAL_APPROVED": "true"},
     {"ADMIN_ENABLED": "true"}, {"SCHEDULER_ENABLED": "true"}, {"NEIS_API_KEY": "synthetic"}, {"DATA_GO_KR_SERVICE_KEY": "synthetic"},
     {"APP_ENV": "production"},
 ])
@@ -150,6 +150,20 @@ def test_serve_checks_connects_and_starts_with_the_same_settings(demo, tmp_path,
     assert seen["run"]["host"] == "127.0.0.1" and seen["run"]["port"] == 8123 and seen["run"]["workers"] == 1
     with pytest.raises(demo.Abort):
         demo.serve(80)
+
+
+def test_local_ocr_switch_only_adds_local_reading(demo, tmp_path, monkeypatch):
+    s = demo.demo_settings(_env_file(tmp_path), environ={})
+    from app import ocr
+    monkeypatch.setattr(ocr.LocalOcr, "available", property(lambda self: True))
+    local = demo.local_ocr_settings(s)
+    assert local.image_analysis_enabled and local.image_local_ocr_enabled and not local.image_external_approved
+    assert local.groq_api_key is None and s.image_analysis_enabled is False  # 원래 설정 객체는 그대로
+    with pytest.raises(demo.Abort):
+        demo.local_ocr_settings(s.model_copy(update={"image_external_approved": True}))
+    monkeypatch.setattr(ocr.LocalOcr, "available", property(lambda self: False))
+    with pytest.raises(demo.Abort):
+        demo.local_ocr_settings(s)
 
 
 def test_cli_refuses_overrides_without_printing_values():

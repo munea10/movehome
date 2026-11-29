@@ -113,7 +113,7 @@ def ok(response):
 def test_notice_summary_grounded_in_local_text(make):
     vlm, redactor = SyntheticVLM(), SyntheticRedactor()
     body = ok(send(make(vlm, redactor)))
-    assert set(body) == {"messageId", "imageType", "noEvidence", "answer", "notice", "waste", "sources", "masked"}
+    assert set(body) == {"messageId", "imageType", "noEvidence", "answer", "notice", "waste", "sources", "masked", "analysisMode"} and body["analysisMode"] == "vlm"
     assert body["imageType"] == "notice" and body["noEvidence"] is False and body["sources"] == [] and body["waste"] is None
     assert body["notice"] == {
         "title": "2026학년도 겨울방학 방과후학교 신청 안내", "summary": "- 겨울방학 방과후학교 신청을 받습니다\n- 12월 15일까지 제출",
