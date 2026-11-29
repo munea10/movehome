@@ -35,7 +35,8 @@ SOURCE_ID = "DATA-02"
 DATASET = "rent"
 KST = timezone(timedelta(hours=9))
 WINDOW_MONTHS = 12
-_LOCK_ID = 7_201_128  # 이 수집기 전용 advisory lock
+# 이 수집기 전용 advisory lock. 통합 때 documents(7_201_128)·rag_index(7_201_129)와 겹쳐 서로 막던 번호를 바꿨다.
+_LOCK_ID = 7_201_201
 
 MAX_INVALID_RATIO = 0.05     # 전체 원천 행 중 형식 오류가 이 비율을 넘으면 원천 형식이 바뀐 것으로 본다.
 MIN_KEEP_RATIO = 0.5         # 기존에 20건 이상이던 (구·군, 연월)이 이 비율 미만으로 줄면 반영하지 않는다.

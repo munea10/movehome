@@ -177,7 +177,7 @@ def test_compare_monthly_and_jeonse_with_session_facilities():
                         sources(rent, FakeStations({DONGS[0].code: 250}), FakeFacilities({"cafe": (4, 120)})))
     first, second = result["items"]
     assert first["rent"] == {"avgMonthly": 50, "avgDeposit": 800, "monthlySamples": 10, "jeonseAvgDeposit": 20000, "jeonseSamples": 7,
-                             "period": "2025-12~2026-11"}
+                             "period": "2025-12~2026-11", "complete": True, "unlinkedTransactions": None}  # 부분 통계 표시(통합 후 추가)
     assert second["rent"] is None  # 자료 없음
     assert first["station"]["distanceM"] == 250 and first["facilityCounts"] == {"cafe": 4}
     with pytest.raises(KeyError):

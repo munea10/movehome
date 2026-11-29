@@ -32,7 +32,7 @@ class LoginBody(Strict):
 
 
 class JobBody(Strict):
-    dataset: Literal["benefits", "rent", "stations", "waste", "schools", "documents"]
+    dataset: Literal["benefits", "rent", "stations", "waste", "schools", "documents", "rent_csv", "admin_dongs"]
 
 
 def enabled(request: Request) -> None:

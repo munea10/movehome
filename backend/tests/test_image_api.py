@@ -321,8 +321,14 @@ def test_waste_without_district_asks_for_it(make):
     assert body["needsDistrict"] is True and body["waste"] is None and body["sources"] == [] and rules.calls == []
 
 
+def test_single_zone_limited_to_part_of_district_is_not_confirmed(make):
+    """관리구역이 1곳이어도 대상 지역 원문이 구·군 일부(동 등)면 확정하지 않는다(DATA-04 지역 판정 결함 2건 미해결)."""
+    w = ok(send(make(SyntheticVLM(waste("general")), SyntheticRedactor(), Rules([zone()])), district="동래구"))["waste"]  # 대상: 합성동 전체
+    assert w["status"] == "needs_check" and w["days"] == [] and w["zones"][0]["targetArea"] == "합성동 전체"
+
+
 def test_waste_single_zone_confirmed_with_source(make):
-    rules = Rules([zone()])
+    rules = Rules([dict(zone(), targetArea="동래구 전역")])  # 구·군 전체 대상일 때만 확정
     body = ok(send(make(SyntheticVLM(waste("general", "과자 봉지")), SyntheticRedactor(), rules), district="동래구"))
     w = body["waste"]
     assert rules.calls == [("동래구", "general")]

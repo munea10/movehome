@@ -145,10 +145,12 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.state.sessions = store
     app.state.vector = VectorHolder(settings)
     # DATA-06 카카오 로컬 API(COMP-10). 설정만 읽고 외부 호출은 하지 않는다. 꺼져 있거나 실패해도 다른 기능은 그대로 동작한다.
-    app.state.map_service = MapService.from_settings(settings)
+    app.state.map_service = MapService.from_settings(settings, db=db)
     provider = ai_provider
     if provider is None and settings.ai_enabled:
-        provider = GroqProvider(settings.groq_api_key, base_url=settings.ai_base_url, reasoning_effort=settings.ai_reasoning_effort)
+        from .quota import DailyCallQuota
+        provider = GroqProvider(settings.groq_api_key, base_url=settings.ai_base_url, reasoning_effort=settings.ai_reasoning_effort,
+                                quota=DailyCallQuota(db, "groq", settings.groq_daily_call_limit))
     if settings.groq_api_key is not None and not settings.ai_enabled:
         logger.warning("ai_disabled reason=zero_retention_not_confirmed")
     app.state.ai_provider = provider
@@ -162,6 +164,9 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     # 답변 ID 서명(FR-019). 키가 없으면 프로세스마다 새로 만든다.
     key = settings.feedback_signing_key.get_secret_value().encode() if settings.feedback_signing_key else None
     app.state.feedback = FeedbackSigner(key)
+    if waste_rules is None and db.configured:
+        from .waste_guide import DbWasteRules
+        waste_rules = DbWasteRules(db)  # DATA-04 실제 저장 규칙(읽기만). 외부 VLM은 계속 차단된다.
     app.state.image = ImageAnalyzer(settings, provider=image_provider, redactor=image_redactor, waste_rules=waste_rules,
                                     signer=app.state.feedback)
 

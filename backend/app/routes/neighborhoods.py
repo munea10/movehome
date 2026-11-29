@@ -13,7 +13,10 @@ router = APIRouter(prefix="/api/neighborhoods", tags=["neighborhoods"])
 
 def _sources(request: Request, conn):
     factory = getattr(request.app.state, "neighborhood_sources", None)  # 테스트·개발용 Mock 제공자(합성 자료) 주입 지점
-    return factory(conn) if factory else db_sources(conn, request.app.state.map_service)
+    settings = request.app.state.settings
+    # 내부 검증용 전월세 CSV는 명시적인 개발 전용 설정에서만(기본·운영 차단). API 통계가 있으면 CSV는 쓰지 않는다.
+    csv_allowed = settings.rent_csv_internal_enabled and settings.app_env == "development"
+    return factory(conn) if factory else db_sources(conn, request.app.state.map_service, rent_csv_allowed=csv_allowed)
 
 
 def _source_list(conn, ids: list[str]) -> list[dict]:

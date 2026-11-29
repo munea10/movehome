@@ -89,6 +89,7 @@ const MOCK_DATASETS = [
   ['benefits', 'DATA-01', '공공서비스(혜택) 정보', 'structured', '주 1회'], ['rent', 'DATA-02', '아파트 전월세 실거래가', 'structured', '월 1회'],
   ['stations', 'DATA-03', '도시철도 역정보', 'structured', '노선 변경 시'], ['waste', 'DATA-04', '생활쓰레기 배출정보', 'structured', '원천 자료 갱신 시'],
   ['schools', 'DATA-05', '학교 기본정보', 'structured', '학기별 1회'], ['documents', 'DATA-07', '정착 안내 문서', 'document', '승인된 문서 갱신 시'],
+  ['rent_csv', 'DATA-02-CSV', '전월세 실거래가 CSV(내부 검증용)', 'structured', '수동 내려받기'], ['admin_dongs', 'ADM-01', '행정동 코드·경계', 'structured', '변경 시'],
 ] as const
 
 const datasets = http.get('*/api/admin/datasets', async () => {

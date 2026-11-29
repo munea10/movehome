@@ -79,6 +79,10 @@ class Settings(BaseSettings):
     kakao_cache_ttl_s: int = Field(24 * 60 * 60, ge=0, le=24 * 60 * 60)
     kakao_cache_max_entries: int = Field(1000, ge=0, le=100_000)
     kakao_timeout_s: float = Field(15, gt=0, le=15)
+    # Groq 일일 호출 상한(한국 날짜, 재시도 포함, 여러 워커 공통 PostgreSQL 카운터). 무료 플랜 하루 1,000회보다 낮게 둔다.
+    groq_daily_call_limit: int = Field(900, ge=0, le=100_000)
+    # 내부 개발·검증용 전월세 CSV(DATA-02-CSV) 통계를 동네 추천에 쓸지. APP_ENV=development에서만 효과가 있고 운영에서는 켤 수 없다.
+    rent_csv_internal_enabled: bool = False
 
     # 브라우저 출처. 쿠키를 쓰므로 정확한 출처만 허용한다(와일드카드 금지).
     cors_origins: str = "http://localhost:5173,http://127.0.0.1:5173"
@@ -112,6 +116,8 @@ class Settings(BaseSettings):
     def _production_rules(self) -> "Settings":
         if self.app_env == "production" and not self.session_cookie_secure:
             raise ValueError("운영 환경에서는 SESSION_COOKIE_SECURE=true가 필요합니다.")
+        if self.app_env == "production" and self.rent_csv_internal_enabled:
+            raise ValueError("운영 환경에서는 RENT_CSV_INTERNAL_ENABLED를 켤 수 없습니다(내부 검증용 자료).")
         if self.db_pool_min > self.db_pool_max:
             raise ValueError("DB_POOL_MIN은 DB_POOL_MAX 이하여야 합니다.")
         return self

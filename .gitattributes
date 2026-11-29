@@ -1,0 +1,2 @@
+# 평가 세트는 내용 해시(eval/FROZEN.json)로 고정하므로 운영체제와 관계없이 항상 LF로 내보낸다(Windows autocrlf 체크아웃이 해시를 깨뜨리지 않게).
+backend/eval/*.json text eol=lf

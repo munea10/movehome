@@ -95,6 +95,7 @@ class GroqProvider:
     def __init__(
         self, api_key: SecretStr, *, base_url: str, reasoning_effort: str | None = "none", transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep, max_parallel: int = 8,
+        quota=None,
     ):
         self._key = api_key
         self._url = f"{base_url.rstrip('/')}/chat/completions"
@@ -105,6 +106,8 @@ class GroqProvider:
         self._lock = threading.Lock()
         self._blocked_until = 0.0
         self.usage = Usage()
+        # 공통 일일 상한(app/quota.DailyCallQuota). 시도마다(재시도 포함) 전송 전에 1회 센다. 없으면 이 기능은 쓰지 않는다.
+        self._quota = quota
         # 외부 호출 스레드 한도. 시간 초과로 버린 호출도 실제로 끝날 때까지 자리를 차지한다(DNS 대기 등 취소할 수 없는 작업).
         self.pool = WorkPool(max_parallel, "ai-call")
         # 인증서 묶음 읽기는 느리므로 한 번만 만든다(호출마다 만들면 그 시간이 마감에 더해진다).
@@ -137,6 +140,7 @@ class GroqProvider:
             try:
                 self._wait_if_blocked(deadline, scope)
                 self._before_attempt(scope, precheck)
+                self._count_attempt(purpose)
                 content = self._call(purpose, body, deadline, scope, transmit)
                 if not validate(content):
                     raise AIError("bad_response")
@@ -150,6 +154,20 @@ class GroqProvider:
                 if last or self._clock() >= deadline:
                     raise
         raise AssertionError("unreachable")
+
+    def _count_attempt(self, purpose: str) -> None:
+        """한도를 넘었거나 카운터를 기록할 수 없으면 보내지 않는다(요청 본문·질문은 저장하지 않음). 재시도하지 않는다."""
+        if self._quota is None:
+            return
+        from app.quota import QuotaExceeded, QuotaUnavailable
+        try:
+            self._quota.acquire()
+        except QuotaExceeded:
+            logger.warning("ai_quota_exceeded purpose=%s", purpose)
+            raise AIError("rate_limited") from None
+        except QuotaUnavailable:
+            logger.error("ai_quota_unavailable purpose=%s", purpose)
+            raise AIError("blocked") from None
 
     @staticmethod
     def _before_attempt(scope: CallScope | None, precheck: Callable[[], None] | None) -> None:

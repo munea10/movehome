@@ -220,6 +220,39 @@ class DailyLimit:
             return self._used if self._day == self._now().astimezone(KST).date() else 0
 
 
+class DbDailyLimit:
+    """여러 워커·재시작에도 같은 한도를 쓰는 PostgreSQL 공통 일일 상한(app/quota.py). 재시도마다 acquire()한다.
+    한도를 넘거나 카운터를 기록할 수 없으면(DB 장애) 카카오에 보내지 않는다. 제공자·날짜·건수만 저장한다."""
+
+    def __init__(self, db, limit: int, *, provider: str = "kakao_local", synthetic: bool = False):
+        from app.quota import DailyCallQuota
+        self._quota = DailyCallQuota(db, provider, limit, synthetic=synthetic)
+
+    def acquire(self) -> None:
+        from app.quota import QuotaExceeded, QuotaUnavailable
+        try:
+            self._quota.acquire()
+        except QuotaExceeded:
+            raise MapError("MAP_LOCAL_LIMIT") from None
+        except QuotaUnavailable:
+            raise MapError("MAP_LIMIT_UNAVAILABLE") from None
+
+    @property
+    def used(self) -> int:
+        try:
+            return self._quota.used_today()
+        except Exception:  # noqa: BLE001 - 표시용
+            return 0
+
+
+def _limiter(settings, db):
+    """앱(create_app)은 항상 db를 넘긴다: DB가 설정돼 있으면 여러 워커 공통 상한, 없으면 0(보내지 않음).
+    프로세스 단위 상한(DailyLimit)은 db 없이 단독으로 쓰는 경우(단위 시험 등)에만 남는다."""
+    if db is None:
+        return DailyLimit(settings.kakao_daily_call_limit)
+    return DbDailyLimit(db, settings.kakao_daily_call_limit) if db.configured else DailyLimit(0)
+
+
 # ── 전송 ──
 # (url, headers, timeout_s) → (HTTP 상태, 본문). 테스트는 가짜 함수를 넣는다(실제 카카오를 부르지 않는다).
 Transport = Callable[[str, dict[str, str], float], tuple[int, bytes]]
@@ -431,7 +464,7 @@ class MapService:
         self._unavailable = unavailable_code
 
     @classmethod
-    def from_settings(cls, settings, *, transport: Transport = urllib_transport) -> "MapService":
+    def from_settings(cls, settings, *, transport: Transport = urllib_transport, db=None) -> "MapService":
         """설정만 읽는다(외부 호출 없음). 꺼져 있거나 키가 없으면 모든 조회가 MapError로 끝나고 다른 기능은 그대로 동작한다."""
         if not settings.kakao_local_enabled:
             return cls(None, unavailable_code="MAP_DISABLED")
@@ -445,7 +478,7 @@ class MapService:
             client = KakaoLocalClient(
                 settings.kakao_rest_api_key, transport=transport, timeout_s=settings.kakao_timeout_s,
                 cache=TtlCache(settings.kakao_cache_ttl_s, settings.kakao_cache_max_entries),
-                daily_limit=DailyLimit(settings.kakao_daily_call_limit),
+                daily_limit=_limiter(settings, db),
             )
         except MapError as exc:
             return cls(None, unavailable_code=exc.code)

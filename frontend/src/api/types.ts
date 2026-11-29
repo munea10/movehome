@@ -50,6 +50,9 @@ export type Neighborhood = {
     jeonseAvgDeposit?: number | null
     jeonseSamples?: number
     period?: string | null
+    /** 행정동을 확정하지 못한 거래가 있어 일부만 반영한 통계면 false(실제 백엔드, 팀 합의 전 확장) */
+    complete?: boolean
+    unlinkedTransactions?: number | null
   } | null
   /** 가까운 도시철도역. center는 지도 표시용(계약 초안에 추가 제안), 위치를 모르면 null 또는 생략 */
   station: { name: string; line: string; distanceM: number; center?: LatLng | null } | null
@@ -304,7 +307,7 @@ export type FeedbackResponse = MockMeta & { saved: boolean }
 
 // ── 관리자 데이터 갱신 (FR-018, 계약 초안 미합의) ─────────────────────
 /** 갱신 대상 데이터 종류. 코드값은 미확정(DATA-01~07 대응 제안). */
-export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schools' | 'documents'
+export type AdminDatasetId = 'benefits' | 'rent' | 'stations' | 'waste' | 'schools' | 'documents' | 'rent_csv' | 'admin_dongs'
 
 export type AdminLoginRequest = { username: string; password: string }
 

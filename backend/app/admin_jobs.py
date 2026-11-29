@@ -38,6 +38,8 @@ DATASETS: dict[str, JobSpec] = {s.dataset: s for s in (
     JobSpec("waste", "DATA-04", "생활쓰레기 배출정보", "structured", "원천 자료 갱신 시"),
     JobSpec("schools", "DATA-05", "학교 기본정보", "structured", "학기별 1회"),
     JobSpec("documents", "DATA-07", "정착 안내 문서", "document", "승인된 문서 갱신 시"),
+    JobSpec("rent_csv", "DATA-02-CSV", "전월세 실거래가 CSV(내부 검증용)", "structured", "수동 내려받기"),
+    JobSpec("admin_dongs", "ADM-01", "행정동 코드·경계", "structured", "변경 시"),
 )}
 
 # 실행 불가 사유(화면 문구). 코드는 대문자·숫자·밑줄.
@@ -47,17 +49,27 @@ UNAVAILABLE_TEXT = {
     "LICENSE_REVIEW_PENDING": "문서 이용 조건(공공누리) 승인 대기 중이라 실행하지 않아요.",
     "SOURCE_INQUIRY_PENDING": "원천 API 오류(HTTP_ERROR 04) 문의 답변 대기 중이에요.",
     "FILE_SOURCE_MANUAL": "공식 파일 내려받기가 필요한 수집이라 관리자 화면에서 실행하지 않아요(CLI 수동 실행).",
+    "OPEN_DEFECTS": "미해결 결함(좌표 누적 이동·주소 표기 변경·타 지역 주소 검증)이 있어 재수집을 막아 두었어요.",
+    "OPERATION_UNVERIFIED": "운영 검증 전이라 갱신을 막아 두었어요(지역 적용 판정 결함 2건 미해결, 공식 파일 수동 내려받기 필요).",
+    "CSV_SNAPSHOT_UNVERIFIED": "내부 검증용 CSV이며 스냅숏 교체 전 완전성·이용 조건 확인이 필요해 실행하지 않아요(CLI 수동).",
 }
 
 Runner = Callable[[psycopg.Connection, str], None]
 
 
 def default_runners(settings) -> tuple[dict[str, Runner], dict[str, str]]:
-    """(실행기, 실행 불가 사유). 이 브랜치에서 실제로 연결된 수집기는 DATA-01뿐이다."""
+    """(실행기, 실행 불가 사유). 관리자·예약으로 실행할 수 있는 수집기는 DATA-01뿐이다(인증키 필요)."""
     runners: dict[str, Runner] = {}
+    # 통합 후 수집기는 모두 이 브랜치에 있다. 아래는 구현됐지만 운영 안전 조건 때문에 관리자·예약 실행을 막는 작업이다
+    # (CLI 수동 실행 경로와 각 수집기의 잠금·검증은 그대로).
     blocked = {
-        "rent": "NOT_INTEGRATED", "stations": "NOT_INTEGRATED", "waste": "NOT_INTEGRATED", "schools": "NOT_INTEGRATED",
-        "documents": "LICENSE_REVIEW_PENDING",
+        "rent": "SOURCE_INQUIRY_PENDING",  # DATA-02 Open API HTTP_ERROR 04 미해결
+        "stations": "FILE_SOURCE_MANUAL",  # 공식 파일 2개 내려받기(fetch) 후 수동 수집
+        "waste": "OPERATION_UNVERIFIED",
+        "schools": "OPEN_DEFECTS",  # DATA-05 잔여 결함 3건
+        "documents": "LICENSE_REVIEW_PENDING",  # 공공누리·RAG 원천 이용 승인 대기(색인도 같음)
+        "rent_csv": "CSV_SNAPSHOT_UNVERIFIED",
+        "admin_dongs": "FILE_SOURCE_MANUAL",
     }
     if settings.data_go_kr_service_key is None:
         blocked["benefits"] = "KEY_NOT_CONFIGURED"

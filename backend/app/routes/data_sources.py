@@ -23,7 +23,8 @@ STATUS_LABEL = {
 }
 DATASETS = {
     "DATA-01": "benefits", "DATA-02": "rent", "DATA-03": "stations", "DATA-03-STD": "stations", "DATA-04": "waste", "DATA-05": "schools",
-    "DATA-07": "documents", "SUPP-01": "documents",
+    "DATA-07": "documents", "SUPP-01": "documents", "DATA-05-LOC": "schools", "DATA-02-CSV": "rent_csv", "ADM-01": "admin_dongs",
+    "ADM-02": "admin_dongs", "ADDR-01": "rent_csv",
 }
 
 

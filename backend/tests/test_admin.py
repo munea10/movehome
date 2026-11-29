@@ -228,11 +228,15 @@ def test_unavailable_jobs_are_not_run_or_recorded_as_success(make, account, db_c
     assert all(not i["runnable"] and i["unavailableText"] for i in items.values()) and items["rent"]["status"] == "never"
 
 
-def test_default_branch_availability(make, account):
-    client = TestClient(create_app(make_settings(database_url=None)))
-    jobs = client.app.state.jobs
-    assert jobs.unavailable("benefits") == "KEY_NOT_CONFIGURED" and jobs.unavailable("documents") == "LICENSE_REVIEW_PENDING"
-    assert {jobs.unavailable(d) for d in ("rent", "stations", "waste", "schools")} == {"NOT_INTEGRATED"}
+def test_default_branch_availability():
+    """통합 후: 수집기는 모두 있지만 운영 안전 조건 때문에 관리자·예약 실행은 DATA-01(인증키 있을 때)만 허용한다."""
+    jobs = TestClient(create_app(make_settings(database_url=None))).app.state.jobs
+    assert {d: jobs.unavailable(d) for d in DATASETS} == {
+        "benefits": "KEY_NOT_CONFIGURED", "rent": "SOURCE_INQUIRY_PENDING", "stations": "FILE_SOURCE_MANUAL", "waste": "OPERATION_UNVERIFIED",
+        "schools": "OPEN_DEFECTS", "documents": "LICENSE_REVIEW_PENDING", "rent_csv": "CSV_SNAPSHOT_UNVERIFIED", "admin_dongs": "FILE_SOURCE_MANUAL",
+    }
+    keyed = TestClient(create_app(make_settings(database_url=None, data_go_kr_service_key="synthetic-key"))).app.state.jobs
+    assert keyed.unavailable("benefits") is None and all(keyed.unavailable(d) for d in DATASETS if d != "benefits")
 
 
 def test_success_and_failure_history_and_data_kept(make, account, db_conn):

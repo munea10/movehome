@@ -27,6 +27,7 @@ function buildRows(items: Item[]): Row[] {
       { label: '평균 전세금', cell: (n: Item) => won(n.rent?.jeonseAvgDeposit) },
       { label: '전세 표본 수', cell: (n: Item) => samples(n.rent?.jeonseSamples) },
       { label: '통계 기간', cell: (n: Item) => n.rent?.period ?? NO_DATA },
+      { label: '통계 범위', cell: (n: Item) => (!n.rent ? NO_DATA : n.rent.complete === false ? '일부 거래만 반영' : '연결된 거래 전체') },
     ] : []),
     { label: '가까운 도시철도역', cell: (n) => (n.station ? `${n.station.name} (${n.station.line})` : NO_DATA) },
     { label: '역까지 직선거리', cell: (n) => (n.station ? `${n.station.distanceM.toLocaleString('ko-KR')}m` : NO_DATA) },

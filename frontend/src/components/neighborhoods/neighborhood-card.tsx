@@ -43,6 +43,11 @@ export function NeighborhoodCard({
               <Stat label="평균 보증금" value={won(n.rent?.avgDeposit)} />
               <Stat label="가까운 역" value={n.station ? `${n.station.name} ${n.station.distanceM}m` : '자료 없음'} />
             </dl>
+            {n.rent?.complete === false && (
+              <span className="mt-2 block text-[13px] text-coral-ink">
+                일부 거래만 반영한 통계예요{n.rent.unlinkedTransactions ? `(행정동을 확정하지 못한 거래 ${n.rent.unlinkedTransactions.toLocaleString('ko-KR')}건 제외)` : ''}.
+              </span>
+            )}
             <span className="mt-3 block text-[13px] text-ink-muted">
               선호 시설{' '}
               {counts.length === 0 ? <span className="text-ink-subtle">자료 없음</span> : counts.map(([code, count]) => `${facilityLabel(code)} ${count}곳`).join(' · ')}

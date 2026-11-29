@@ -10,7 +10,7 @@ export const ADMIN_CSRF_HEADER = 'X-MoveHome-Admin-CSRF'
 // 프론트는 비밀번호·토큰을 저장하지 않고, 서버가 인증을 확인해 준 응답일 때만 로그인된 화면을 보여 준다.
 
 export const ADMIN_FIELD_MAX = 100
-export const ADMIN_DATASET_IDS: readonly AdminDatasetId[] = ['benefits', 'rent', 'stations', 'waste', 'schools', 'documents']
+export const ADMIN_DATASET_IDS: readonly AdminDatasetId[] = ['benefits', 'rent', 'stations', 'waste', 'schools', 'documents', 'rent_csv', 'admin_dongs']
 const JOB_STATUSES = ['queued', 'running', 'succeeded', 'failed']
 
 export const isAdminDataset = (value: unknown): value is AdminDatasetId =>

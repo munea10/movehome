@@ -36,6 +36,21 @@ class WasteRuleSource(Protocol):
     def for_district(self, district: str, waste_type: str | None = None, area: str | None = None) -> dict: ...
 
 
+class DbWasteRules:
+    """DATA-04 WasteRuleRepository.for_district(읽기 전용). DB 오류·미수집이면 '자료 없음'으로 돌려준다(다른 지역 규칙으로 대신하지 않음)."""
+
+    def __init__(self, db):
+        self._db = db
+
+    def for_district(self, district: str, waste_type: str | None = None, area: str | None = None) -> dict:
+        from app.repositories import WasteRuleRepository
+        try:
+            with self._db.connection() as conn:
+                return WasteRuleRepository(conn).for_district(district, waste_type, area)
+        except Exception:  # noqa: BLE001 - DB 장애·스키마 미적용. 배출 안내만 '자료 없음'
+            return UnavailableWasteRules().for_district(district, waste_type, area)
+
+
 class UnavailableWasteRules:
     """DATA-04 미연동. 다른 지역 규칙이나 예시로 대신하지 않는다."""
 
@@ -75,6 +90,12 @@ def _time_raw(rule: dict) -> str | None:
     return " ~ ".join(parts) if parts else None
 
 
+def _covers_whole(target_area: str | None, district: str) -> bool:
+    """대상 지역 원문이 비었거나 구·군 전체를 뜻할 때만 True."""
+    text = (target_area or "").replace(" ", "")
+    return not text or text in {district, f"{district}전체", f"{district}전역", "전체", "전역", "관내전역", "관내전체"}
+
+
 def build(item_name: str | None, category: str, district: str, rules: WasteRuleSource) -> WasteGuide:
     waste_type, reason = classify(category)
     base = {
@@ -104,8 +125,11 @@ def build(item_name: str | None, category: str, district: str, rules: WasteRuleS
     sources = [{"title": source.get("name") or "생활쓰레기 배출정보", "provider": "행정안전부 표준데이터(DATA-04)", "url": source["url"],
                 "baseDate": dates[-1] if dates else None}]
     single = shown[0] if len(shown) == 1 else None
+    # 관리구역이 1곳이어도 대상 지역 원문이 구·군 일부(동·단지·주거 형태 등)로 제한돼 있으면 확정하지 않는다
+    # (DATA-04 지역 적용 판정 결함 2건이 미해결이라 구·군만으로 적용 여부를 정할 수 없다).
+    whole = single is not None and _covers_whole(single["targetArea"], district)
     confirmed = (
-        single is not None and single["match"] != "uncertain" and single["method"] and single["days"] and single["time"] is not None
+        single is not None and whole and single["match"] != "uncertain" and single["method"] and single["days"] and single["time"] is not None
     )
     body = base | {"zones": shown, "baseDate": dates[-1] if dates else None}
     if confirmed:

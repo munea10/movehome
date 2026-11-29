@@ -4,8 +4,11 @@
 - 행정동 목록·대표 좌표: admin_dongs(0001·0012). 행정안전부 행정기관 코드(KIKcd_H) + SGIS 행정동 경계 안 대표점(collectors/admin_dongs.py).
 - 전월세 평균(DATA-02): 원천은 법정동 단위다. 공식 연계표(KIKmix, admin_dong_legal_dongs)에서 한 행정동에만 속한 법정동만 쓴다
   (여러 행정동에 걸친 법정동의 거래는 어느 행정동에도 넣지 않아 중복 집계하지 않는다, exclusive_rent_mapping).
-  이 브랜치에는 DATA-02 통계 표(movehome-rent의 apt_rent_stats)가 없으므로 운영 제공자는 아직 '미확보'다.
-- 가까운 도시철도역(DATA-03): subway_stations(좌표 확인된 역만, 직선거리).
+  통합 후(integration/movehome-full): DATA-02 Open API 통계(apt_rent_stats, 법정동)를 이 연계로 행정동 평균으로 만든다(ApiRentProvider).
+  API 통계가 없을 때만, 명시적인 개발 전용 설정(RENT_CSV_INTERNAL_ENABLED=true, APP_ENV=development)에서 내부 검증용
+  DATA-02-CSV 행정동 통계(collectors/rent_csv.admin_stats)를 쓴다(CsvRentProvider). 두 원천은 합산하지 않는다(이중 집계 금지).
+  기본값·운영 환경에서는 CSV를 쓰지 않는다(사용자 공개 범위 미확인).
+- 가까운 도시철도역(DATA-03): StationRepository.nearest(좌표 검증된 부산교통공사 1~4호선 역, 환승역 묶음, 직선거리).
 - 선호 시설(DATA-06): 카카오 카테고리·키워드 검색 결과 수(실제 전체 시설 수가 아님). 꺼져 있거나 운영 차단이면 '미확보'.
 
 점수(임시 구현 정책: 원본 문서에 공식·가중치가 없다. 팀 합의 전)
@@ -58,6 +61,9 @@ class RentStat:
     samples: int
     period: str | None  # 예: '2025-12~2026-11'
     source_id: str
+    # 부분 통계 여부: 행정동을 확정하지 못한 거래가 있어 일부만 반영됐으면 False. unlinked는 그런 거래 수(모르면 None).
+    complete: bool = True
+    unlinked: int | None = None
 
 
 @dataclass(frozen=True)
@@ -174,23 +180,72 @@ class MappedRentProvider:
 
 
 class DbStationProvider:
-    """subway_stations에서 직선거리가 가장 가까운 역. DATA-03 통합 뒤에는 coord_status='verified'만 쓴다(열이 있으면)."""
+    """DATA-03 StationRepository.nearest(좌표 검증된 1~4호선 역, 환승역은 가장 가까운 노선 1건)를 그대로 쓴다."""
 
     def __init__(self, conn: psycopg.Connection):
-        self.conn = conn
-        has_status = conn.execute(
-            """SELECT 1 FROM information_schema.columns WHERE table_schema = current_schema()
-               AND table_name = 'subway_stations' AND column_name = 'coord_status'"""
-        ).fetchone()
-        verified = " AND coord_status = 'verified'" if has_status else ""
-        self.rows = conn.execute(f"SELECT id, name, line, lat, lng, source_id FROM subway_stations WHERE lat IS NOT NULL{verified}").fetchall()
-        if not self.rows:
+        from app.repositories import StationRepository
+        self.repo = StationRepository(conn)
+        if not conn.execute("SELECT 1 FROM subway_stations WHERE coord_status = 'verified' AND scope IN ('core', 'adjacent') LIMIT 1").fetchone():
             raise Missing("STATIONS_NOT_COLLECTED")
 
     def nearest(self, center: LatLng) -> StationHit | None:
-        best = min(self.rows, key=lambda r: (straight_distance_m(center, LatLng(r["lat"], r["lng"])), r["id"]))
+        found = self.repo.nearest(center.lat, center.lng, limit=1)
+        if not found:
+            return None
+        best = found[0]
         point = LatLng(best["lat"], best["lng"])
-        return StationHit(best["name"], best["line"], straight_distance_m(center, point), point, best["source_id"])
+        return StationHit(best["name"], "·".join(best["lines"]), straight_distance_m(center, point), point, best["source_id"])
+
+
+class ApiRentProvider(MappedRentProvider):
+    """DATA-02 Open API 통계(apt_rent_stats: 법정동·전체 계약·전체 면적·최근 12개월)를 공식 연계(한 행정동 전용 법정동만)로 합친다."""
+
+    def __init__(self, conn: psycopg.Connection):
+        from app.repositories import RentRepository
+        repo = RentRepository(conn)
+        if repo.stats_run() is None:
+            raise Missing("RENT_NOT_COLLECTED")
+        mapping, excluded = exclusive_rent_mapping(conn)
+        if not mapping:
+            raise Missing("RENT_MAPPING_UNAVAILABLE")
+        self.excluded_legal_dongs = excluded
+
+        def lookup(district_code: str, legal_dong: str, housing_type: str):
+            row = next((r for r in repo.stats_for(district_code, legal_dong) if r["housing_type"] == housing_type), None)
+            if row is None or row["sample_level"] == "insufficient" or row["deposit_avg"] is None:
+                return None
+            monthly = None if row["monthly_avg"] is None else float(row["monthly_avg"])
+            return float(row["deposit_avg"]), monthly, row["sample_count"], f"{row['window_start']:%Y-%m}~{row['window_end']:%Y-%m}"
+
+        super().__init__(mapping, lookup, "DATA-02")
+
+
+class CsvRentProvider:
+    """내부 개발·검증용 DATA-02-CSV 행정동 통계. 명시적 개발 설정에서만 만든다(사용자 서비스 공개 금지)."""
+
+    def __init__(self, conn: psycopg.Connection):
+        if not conn.execute("SELECT 1 FROM apt_rent_csv_files WHERE status = 'active' LIMIT 1").fetchone():
+            raise Missing("RENT_NOT_COLLECTED")
+        self.conn = conn
+
+    def stat(self, dong: Dong, housing_type: str) -> RentStat | None:
+        from app.collectors.rent_csv import admin_stats
+        found = admin_stats(self.conn, dong.code, housing_type)
+        if found is None or found["avg_deposit"] is None:
+            return None
+        monthly = None if found["avg_monthly"] is None else round(float(found["avg_monthly"]))
+        return RentStat(housing_type, round(float(found["avg_deposit"])), monthly, found["samples"], found["period"], found["source_id"],
+                        complete=found["complete"], unlinked=found["possible_unlinked"])
+
+
+def rent_provider(conn: psycopg.Connection, *, csv_allowed: bool):
+    """API 통계가 있으면 API만, 없으면(허용된 경우에만) CSV만. 두 원천을 섞지 않는다."""
+    try:
+        return ApiRentProvider(conn)
+    except Missing:
+        if not csv_allowed:
+            raise
+        return CsvRentProvider(conn)
 
 
 class KakaoFacilityProvider:
@@ -231,9 +286,9 @@ def _lazy(make):
         return _Unavailable()
 
 
-def db_sources(conn: psycopg.Connection, map_service: MapService) -> Sources:
-    return Sources(_lazy(lambda: DbDongProvider(conn)), PendingRentProvider(), _lazy(lambda: DbStationProvider(conn)),
-                   _lazy(lambda: KakaoFacilityProvider(map_service)))
+def db_sources(conn: psycopg.Connection, map_service: MapService, *, rent_csv_allowed: bool = False) -> Sources:
+    return Sources(_lazy(lambda: DbDongProvider(conn)), _lazy(lambda: rent_provider(conn, csv_allowed=rent_csv_allowed)),
+                   _lazy(lambda: DbStationProvider(conn)), _lazy(lambda: KakaoFacilityProvider(map_service)))
 
 
 # ── 점수 ──
@@ -383,6 +438,8 @@ def recommend(conditions: dict, sources: Sources, *, limit: int = 3) -> dict:
 # ── 응답 형식 ──
 MISSING_NOTES = {
     "RENT_NOT_INTEGRATED": "전월세 실거래 자료(법정동↔행정동 연계 포함)가 아직 연결되지 않아 예산 적합도를 반영하지 못했어요.",
+    "RENT_NOT_COLLECTED": "전월세 실거래 통계가 아직 수집되지 않아 예산 적합도를 반영하지 못했어요.",
+    "RENT_MAPPING_UNAVAILABLE": "법정동↔행정동 공식 연계 자료가 없어 전월세 통계를 행정동에 연결하지 못했어요.",
     "STATIONS_NOT_COLLECTED": "도시철도역 자료가 아직 없어 역 거리를 반영하지 못했어요.",
     "FACILITIES_UNAVAILABLE": "생활시설 검색(카카오)을 지금 쓸 수 없어 선호 시설을 반영하지 못했어요.",
     "FACILITY_CODE_UNSUPPORTED": "일부 선호 시설은 검색할 수 없어 반영하지 못했어요.",
@@ -428,6 +485,8 @@ def item_json(item: Scored, missing: list[str], rank: int | None = None) -> dict
         "rent": None if item.rent is None else {
             "avgMonthly": item.rent.avg_monthly, "avgDeposit": item.rent.avg_deposit, "housingType": item.rent.housing_type,
             "samples": item.rent.samples, "period": item.rent.period,
+            # 부분 통계 표시(팀 합의 전 확장): 행정동을 확정하지 못한 거래가 있으면 complete=false와 그 거래 수
+            "complete": item.rent.complete, "unlinkedTransactions": item.rent.unlinked,
         },
         "station": None if item.station is None else {
             "name": item.station.name, "line": item.station.line, "distanceM": round(item.station.distance_m),
@@ -490,6 +549,9 @@ def compare(ids: list[str], conditions: dict | None, sources: Sources) -> dict:
             "avgMonthly": monthly.avg_monthly if monthly else None, "avgDeposit": monthly.avg_deposit if monthly else None,
             "monthlySamples": monthly.samples if monthly else 0, "jeonseAvgDeposit": jeonse.avg_deposit if jeonse else None,
             "jeonseSamples": jeonse.samples if jeonse else 0, "period": (monthly or jeonse).period,
+            # 부분 통계(팀 합의 전 확장): 행정동을 확정하지 못한 거래가 있으면 false
+            "complete": all(r.complete for r in (monthly, jeonse) if r),
+            "unlinkedTransactions": max((r.unlinked for r in (monthly, jeonse) if r and r.unlinked is not None), default=None),
         }
         body["sourceIds"] = sorted({item.dong.source_id} | ({item.station.source_id} if item.station else set())
                                    | {s.source_id for s in (monthly, jeonse) if s} | {h.source_id for h in item.facilities.values()})

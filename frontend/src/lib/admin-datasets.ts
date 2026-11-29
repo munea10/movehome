@@ -19,6 +19,8 @@ export const ADMIN_DATASETS: readonly AdminDataset[] = [
   { id: 'waste', dataId: 'DATA-04', name: '생활쓰레기 배출정보', provider: '행정안전부 · 전국 표준데이터', kind: 'structured', cycle: '구·군 자료 갱신 시' },
   { id: 'schools', dataId: 'DATA-05', name: '학교 기본정보', provider: '교육부 NEIS · 부산광역시교육청', kind: 'structured', cycle: '학기별 1회' },
   { id: 'documents', dataId: 'DATA-07', name: '정착 안내 문서', provider: '부산광역시·구청 공개 안내문', kind: 'document', cycle: '이용 조건 확인 후 정기 수집' },
+  { id: 'rent_csv', dataId: 'DATA-02-CSV', name: '전월세 실거래가 CSV(내부 검증용)', provider: '국토교통부 실거래가 공개시스템', kind: 'structured', cycle: '수동 내려받기' },
+  { id: 'admin_dongs', dataId: 'ADM-01', name: '행정동 코드·경계', provider: '행정안전부 · 국가데이터처(SGIS)', kind: 'structured', cycle: '변경 시' },
 ]
 
 export const datasetName = (id: AdminDatasetId) => ADMIN_DATASETS.find((dataset) => dataset.id === id)?.name ?? id

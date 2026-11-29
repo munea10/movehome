@@ -356,7 +356,8 @@ def expect_failure(conn, fake, code):
 
 def test_sources_are_registered_as_not_collected(db_conn):
     rows = db_conn.execute("SELECT * FROM data_sources ORDER BY id").fetchall()
-    assert [r["id"] for r in rows] == ["DATA-01", "DATA-02", "DATA-03", "DATA-03-STD", "DATA-04", "DATA-05", "DATA-06", "DATA-07", "SUPP-01"]  # DATA-03-STD: 역 좌표 보충 출처(0006), SUPP-01: 법제처(0004)
+    # 통합 후 0001~0014: DATA-03-STD(0006), DATA-05-LOC(0010), ADM-01·02(0012), ADDR-01·DATA-02-CSV(0013), SUPP-01(0004)
+    assert [r["id"] for r in rows] == ["ADDR-01", "ADM-01", "ADM-02", "DATA-01", "DATA-02", "DATA-02-CSV", "DATA-03", "DATA-03-STD", "DATA-04", "DATA-05", "DATA-05-LOC", "DATA-06", "DATA-07", "SUPP-01"]
     assert all(r["base_date"] is None and r["collected_at"] is None and r["url"].startswith("https://") for r in rows)
 
 
