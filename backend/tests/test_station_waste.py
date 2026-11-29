@@ -828,7 +828,7 @@ def test_place_is_per_waste_type_and_same_for_all_or_single_type(db_conn):
     ("동부리", "1구역", "기장읍(동부리, 서부리), 철마면(와여리)", "applies"),
     ("동부리", "1구역", "기장읍(동부리, 서부리), 철마면(와여리) 제외 (타종수거)", "excluded"),
     ("부리", "1구역", "기장읍(동부리, 서부리)", None),  # 부분 문자열은 일치가 아니다
-    ("청학2동", "B권역", "일반주택B구역 내 공동주택※ 제외 : 청학2동 공동주택, 동삼1동 8개 공동주택", "excluded"),
+    ("청학2동", "B권역", "일반주택B구역 내 공동주택※ 제외 : 청학2동 공동주택, 동삼1동 8개 공동주택", "uncertain"),
     ("청학2동", "A구역", "일반주택 A구역 내 공동주택+청학2동 공동주택+동삼1동", "uncertain"),  # 공동주택 조건
     ("동삼1동", "A구역", "공동주택+동삼1동 8개 공동주택(조양비치, 함지그린)", "uncertain"),
     ("대연1동", "1권역", "대연1동+대연4동+문현동", "applies"),
@@ -1050,7 +1050,7 @@ def test_whole_district_rules(query, area, target, district, expected):
     ("좌천동", "초량동(일부, 수정동 제외", None),  # 문구에 없는 지역
     ("부곡4동", "부곡1,4동(일부 제외", "uncertain"),  # 줄임 표기도 확인 필요
     ("동부리", "기장읍(동부리, 서부리) 제외 (타종수거)", "excluded"),  # 정상 제외 문구는 기존대로
-    ("청학2동", "공동주택※ 제외 : 청학2동 공동주택", "excluded"),
+    ("청학2동", "공동주택※ 제외 : 청학2동 공동주택", "uncertain"),
 ])
 def test_unbalanced_exclusion_is_uncertain(query, target, expected):
     from app.waste_areas import classify

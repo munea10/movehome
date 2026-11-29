@@ -47,6 +47,7 @@ MAX_RADIUS_M = 20_000
 CATEGORY_PAGE_SIZE = 15
 CATEGORY_MAX_PAGES = 45
 QUERY_MAX = 100
+PLACE_NAME_MAX = 200
 
 # 공식 category_group_code(카카오맵 REST API 문서)
 CATEGORY_CODES = {
@@ -310,6 +311,7 @@ class KakaoLocalClient:
             self._limit.acquire()
             try:
                 body = self._once(url, path)
+                self._check_page(body, params)
             except MapError as exc:
                 logger.warning("map_call_failed path=%s attempt=%d code=%s", path, attempt + 1, exc.code)
                 if not exc.retryable or attempt == self._retries:
@@ -318,6 +320,16 @@ class KakaoLocalClient:
             self._cache.put(key, body)
             return body
         raise AssertionError("unreachable")
+
+    @staticmethod
+    def _check_page(body: dict, params: dict[str, str | int]) -> None:
+        meta = body["meta"]
+        size = int(params.get("size", 15))
+        offset = (int(params.get("page", 1)) - 1) * size
+        count = len(body["documents"])
+        remaining = max(0, meta["pageable_count"] - offset)
+        if count > min(size, remaining) or (meta["is_end"] and count != remaining) or (not meta["is_end"] and (not count or count >= remaining)):
+            raise MapError("MAP_BAD_RESPONSE")
 
     def _once(self, url: str, path: str = "") -> dict:
         headers = {"Authorization": self._auth, "Accept": "application/json"}
@@ -426,10 +438,20 @@ def _valid_document(path: str, doc: dict) -> bool:
         return False
     if path in (CATEGORY_PATH, KEYWORD_PATH):
         place_id, name = doc.get("id"), doc.get("place_name")
-        return isinstance(place_id, str) and bool(_PLACE_ID.fullmatch(place_id)) and isinstance(name, str) and bool(name.strip())
+        return isinstance(place_id, str) and bool(_PLACE_ID.fullmatch(place_id)) and _has_visible_text(_place_name(name))
     if path == ADDRESS_PATH:
-        return isinstance(doc.get("address_name"), str) and bool(doc["address_name"].strip())
+        return _has_visible_text(_text(doc.get("address_name")))
     return True
+
+
+def _has_visible_text(text: str | None) -> bool:
+    # Whitespace, formatting and isolated combining marks do not form a displayable name.
+    return bool(text and any(unicodedata.category(ch)[0] in "LNPS" and ch not in "\u115f\u1160\u2800\u3164\uffa0" for ch in text))
+
+
+def _place_name(value: object) -> str | None:
+    text = _text(value)
+    return text[:PLACE_NAME_MAX] if text else None
 
 
 def _is_count(value: object) -> bool:
@@ -468,8 +490,7 @@ class MapService:
         """설정만 읽는다(외부 호출 없음). 꺼져 있거나 키가 없으면 모든 조회가 MapError로 끝나고 다른 기능은 그대로 동작한다."""
         if not settings.kakao_local_enabled:
             return cls(None, unavailable_code="MAP_DISABLED")
-        # 운영 차단: DATA-05·06 독립 검증 잔여 결함(잘못된 지도 응답·비정상 빈 페이지의 캐시 재사용 등)이 해결·재검증되기 전에는
-        # 운영 환경에서 카카오 REST를 쓰지 않는다. 주소 변환·시설 검색은 '쓸 수 없음'으로 안내되고 다른 기능은 그대로 동작한다.
+        # 운영 환경에서 카카오 REST 활성화는 별도 검증·승인 후 결정한다.
         if settings.app_env == "production":
             return cls(None, unavailable_code="MAP_BLOCKED")
         if settings.kakao_rest_api_key is None:
@@ -531,7 +552,7 @@ class MapService:
 
         places, quality, total = self._search(CATEGORY_PATH, {"category_group_code": category_code}, center, radius_m, max_results, accept)
         # 독립 검증 M1: 고유 ID·쪽 간 메타·노출 한도·형식까지 맞아야 '전체'로 본다(중복 2건을 고유 1건으로 받고 완전하다고 하던 결함).
-        complete = (quality["reached_end"] and not quality["empty_page_not_end"] and not quality["meta_changed"] and not quality["pageable_short"]
+        complete = (quality["reached_end"] and not quality["meta_changed"] and not quality["pageable_short"]
                     and quality["duplicates"] == 0 and quality["skipped_invalid"] == 0 and quality["other_category"] == 0
                     and total is not None and quality["received"] == total and not quality["limited"])
         notes = ["거리는 직선거리이며 실제 이동 거리와 다를 수 있어요.", "카카오 검색 결과 기준이며 실제 전체 시설 수와 다를 수 있어요."]
@@ -569,8 +590,7 @@ class MapService:
         client = self._require()
         places: dict[str, Place] = {}
         quality = {"pages": 0, "received": 0, "unique": 0, "duplicates": 0, "skipped_invalid": 0, "other_category": 0,
-                   "outside_radius": 0, "reached_end": False, "limited": False, "meta_changed": False, "pageable_short": False,
-                   "empty_page_not_end": False}
+                   "outside_radius": 0, "reached_end": False, "limited": False, "meta_changed": False, "pageable_short": False}
         first_meta: tuple[int, int] | None = None
         seen: set[str] = set()
         for page in range(1, math.ceil(max_results / CATEGORY_PAGE_SIZE) + 1):
@@ -605,10 +625,6 @@ class MapService:
             if meta["is_end"] is True:
                 quality["reached_end"] = True
                 break
-            if not body["documents"]:
-                # 끝이 아니라는데 빈 쪽이면 나머지를 확인할 수 없다(4차 독립 검증: complete=true로 판정되던 결함).
-                quality["empty_page_not_end"] = True
-                break
         ordered = sorted(places.values(), key=lambda p: (p.distance_m, p.id))
         quality["unique"] = len(seen)
         quality["limited"] = not quality["reached_end"] or len(ordered) > max_results
@@ -616,12 +632,12 @@ class MapService:
 
     @staticmethod
     def _place(doc: dict, center: LatLng) -> Place | None:
-        place_id, name, point = _text(doc.get("id")), _text(doc.get("place_name")), _point(doc)
+        place_id, name, point = _text(doc.get("id")), _place_name(doc.get("place_name")), _point(doc)
         if not place_id or not _PLACE_ID.fullmatch(place_id) or not name or point is None:
             return None  # 식별·위치를 확인할 수 없는 항목은 표시하지 않는다.
         distance = straight_distance_m(center, point)
         return Place(
-            id=place_id, name=name[:200], category_code=_text(doc.get("category_group_code")) or "",
+            id=place_id, name=name, category_code=_text(doc.get("category_group_code")) or "",
             category_name=_text(doc.get("category_name")), address=_text(doc.get("address_name")),
             road_address=_text(doc.get("road_address_name")), phone=_text(doc.get("phone")),
             center=point, distance_m=int(round(distance)), place_url=_place_url(doc.get("place_url")),

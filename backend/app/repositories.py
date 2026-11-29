@@ -13,6 +13,8 @@ from psycopg import errors as pg_errors
 from psycopg.types.json import Jsonb
 from datetime import date
 
+from .school_addresses import address_key
+
 
 class JobConflict(Exception):
     """같은 데이터 종류의 작업이 이미 대기·실행 중"""
@@ -167,7 +169,7 @@ class SchoolRow:
     kind_name: str
     establishment_type: str | None
     coeducation: str | None
-    address: str
+    address: str | None
     address_detail: str | None
     zip_code: str | None
     phone: str | None
@@ -209,16 +211,26 @@ class SchoolRepository:
         updates = ", ".join(f"{f} = EXCLUDED.{f}" for f in _SCHOOL_FIELDS)
         old = ", ".join(f"s.{f}" for f in _SCHOOL_FIELDS)
         new = ", ".join(f"EXCLUDED.{f}" for f in _SCHOOL_FIELDS)
+        current_key = address_key(row.address)
+        same_location = False
+        if current_key is not None:
+            location = self.conn.execute(
+                """SELECT location_address FROM schools WHERE id = %s AND source_id = %s AND location_address IS NOT NULL
+                   AND location_address IS DISTINCT FROM %s FOR UPDATE""",
+                (row.id, row.source_id, row.address),
+            ).fetchone()
+            same_location = location is not None and address_key(location["location_address"]) == current_key
         # 열 이름은 위의 고정 목록에서만 만들고 값은 모두 바인딩한다.
         found = self.conn.execute(
             f"""
             INSERT INTO schools AS s (id, {columns}, source_id) VALUES (%(id)s, {values}, %(source_id)s)
             ON CONFLICT (id) DO UPDATE SET {updates}, collected_at = now(), withdrawn_at = NULL,
+                location_address = CASE WHEN %(same_location)s THEN EXCLUDED.address ELSE s.location_address END,
                 updated_at = CASE WHEN s.withdrawn_at IS NOT NULL OR ({old}) IS DISTINCT FROM ({new}) THEN now() ELSE s.updated_at END
             WHERE s.source_id = EXCLUDED.source_id
             RETURNING (xmax = 0) AS inserted, (updated_at = now()) AS changed
             """,
-            vars(row),
+            vars(row) | {"same_location": same_location},
         ).fetchone()
         if found is None:
             return "conflict"
@@ -241,7 +253,8 @@ class SchoolRepository:
     def lock_for_location(self, source_id: str) -> dict[str, dict]:
         """좌표 반영 트랜잭션 안에서 학교 행을 잠그고 현재 주소·좌표를 읽는다(독립 검증 S1: 매칭에 쓴 주소와 다시 대조)."""
         rows = self.conn.execute(
-            """SELECT id, address, lat, lng, location_address, location_record_id FROM schools
+            """SELECT id, address, lat, location_address, location_record_id, location_source_id,
+                      location_anchor_lat, location_anchor_lng FROM schools
                WHERE source_id = %s AND withdrawn_at IS NULL ORDER BY id FOR UPDATE""",
             (source_id,),
         ).fetchall()
@@ -255,6 +268,8 @@ class SchoolRepository:
         found = self.conn.execute(
             """
             UPDATE schools AS s SET lat = %(lat)s, lng = %(lng)s, location_source_id = %(source)s, location_record_id = %(record)s,
+                location_anchor_lat = CASE WHEN s.lat IS NULL THEN %(lat)s ELSE s.location_anchor_lat END,
+                location_anchor_lng = CASE WHEN s.lng IS NULL THEN %(lng)s ELSE s.location_anchor_lng END,
                 location_base_date = %(base)s, location_address = %(addr)s, location_file_sha256 = %(sha)s,
                 location_linked_at = CASE WHEN (s.lat, s.lng, s.location_record_id, s.location_address)
                     IS NOT DISTINCT FROM (%(lat)s::double precision, %(lng)s::double precision, %(record)s, %(addr)s::text)
@@ -275,18 +290,19 @@ class SchoolRepository:
             raise LookupError("school_address_changed")
         return "new" if found["was_new"] else "unchanged" if found["same"] else "updated"
 
-    def hold_location(self, school_id: str, row, shift_m: int, refreshed_address: str | None = None) -> None:
+    def hold_location(self, school_id: str, row, shift_m: int | None, refreshed_address: str | None = None) -> None:
         """기존 좌표·출처는 두고 새 파일이 제시한 좌표를 검토 대상으로만 기록한다(독립 검증 S3).
 
         refreshed_address: 주소 표기만 바뀐 경우(정규화 키 같음)의 현재 주소. 연결 근거 주소만 그 표기로 맞춘다(좌표·출처는 그대로).
         """
         self.conn.execute(
-            """UPDATE schools SET location_review = 'COORDINATE_JUMP', location_review_lat = %(lat)s, location_review_lng = %(lng)s,
+            """UPDATE schools SET location_review = %(reason)s, location_review_lat = %(lat)s, location_review_lng = %(lng)s,
                    location_review_record_id = %(record)s, location_review_shift_m = %(shift)s, location_review_at = now(),
                    location_address = CASE WHEN %(addr)s::text IS NOT NULL AND address = %(addr)s::text THEN %(addr)s::text
                                            ELSE location_address END
                WHERE id = %(id)s AND lat IS NOT NULL""",
-            {"lat": row.lat, "lng": row.lng, "record": row.record_id, "shift": shift_m, "id": school_id, "addr": refreshed_address},
+            {"lat": row.lat, "lng": row.lng, "record": row.record_id, "shift": shift_m, "id": school_id, "addr": refreshed_address,
+             "reason": "COORDINATE_BASELINE_MISSING" if shift_m is None else "COORDINATE_JUMP"},
         )
 
     def location_base_date_max(self, location_source_id: str):
@@ -311,6 +327,7 @@ class SchoolRepository:
                    d.name AS district_name, s.lat, s.lng, s.location_base_date, s.location_review IS NOT NULL AS location_review_pending
             FROM schools s LEFT JOIN districts d ON d.code = s.district_code
             WHERE s.withdrawn_at IS NULL AND s.lat IS NOT NULL AND s.location_address = s.address
+              AND s.location_source_id = 'DATA-05-LOC' AND s.location_review IS DISTINCT FROM 'COORDINATE_BASELINE_MISSING'
               AND (s.founded_on IS NULL OR s.founded_on <= %(today)s)
               AND (%(levels)s::text[] IS NULL OR s.level = ANY (%(levels)s::text[]))
               AND s.lat BETWEEN %(lat0)s AND %(lat1)s AND s.lng BETWEEN %(lng0)s AND %(lng1)s
@@ -334,13 +351,16 @@ class SchoolRepository:
             SELECT s.id, s.name, s.level, s.kind_name, s.establishment_type, s.coeducation, s.address, s.address_detail, s.zip_code,
                    s.phone, s.website, s.jurisdiction, s.high_school_type, s.district_code, d.name AS district_name, s.founded_on,
                    -- 연결 뒤 NEIS 주소가 바뀌었으면(이전 가능성) 좌표를 쓰지 않는다(값은 지우지 않고 재확인 대상).
-                   CASE WHEN s.location_address = s.address THEN s.lat END AS lat,
-                   CASE WHEN s.location_address = s.address THEN s.lng END AS lng,
-                   s.location_source_id, s.location_base_date, (s.lat IS NOT NULL AND s.location_address IS DISTINCT FROM s.address) AS location_stale,
+                   CASE WHEN location_valid THEN s.lat END AS lat,
+                   CASE WHEN location_valid THEN s.lng END AS lng,
+                   s.location_source_id, s.location_base_date, (s.lat IS NOT NULL AND NOT location_valid) AS location_stale,
                    s.location_review, s.address_status,
                    CASE WHEN s.founded_on > (now() AT TIME ZONE 'Asia/Seoul')::date THEN 'planned' ELSE 'operating' END AS opening_status,
                    s.base_date, s.collected_at, s.source_id
             FROM schools s LEFT JOIN districts d ON d.code = s.district_code
+            CROSS JOIN LATERAL (SELECT s.location_address IS NOT DISTINCT FROM s.address
+                AND s.location_source_id IS NOT DISTINCT FROM 'DATA-05-LOC'
+                AND s.location_review IS DISTINCT FROM 'COORDINATE_BASELINE_MISSING' AS location_valid) AS loc
             WHERE s.withdrawn_at IS NULL
               AND (%(levels)s::text[] IS NULL OR s.level = ANY (%(levels)s::text[]))
               AND (%(district)s::char(5) IS NULL OR s.district_code = %(district)s::char(5))

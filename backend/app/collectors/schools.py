@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 import psycopg
 
 from app.repositories import CollectionJobRepository, DataSourceRepository, DistrictRepository, JobConflict, SchoolRepository, SchoolRow
+from app.school_addresses import address_key
 from app.schemas import DISTRICTS
 
 from . import CollectError
@@ -58,6 +59,7 @@ _OTHER_FULL = (
 _OTHER_SHORT = ("서울", "인천", "대구", "광주", "대전", "울산", "세종", "경기", "강원", "충북", "충남", "전북", "전남", "경북", "경남", "제주")
 # 첫 단어가 줄임 시·도 + 시·군·구로 붙어 있는 경우만(예: '서울강남구', '경남양산시'). '세종대로'·'광주로' 같은 도로명은 걸리지 않는다.
 _SHORT_WITH_DISTRICT = re.compile(rf"({'|'.join(_OTHER_SHORT)})[가-힣]{{1,4}}[시군구]")
+_COMPACT_FOREIGN_ROAD = re.compile(rf"{_SHORT_WITH_DISTRICT.pattern}[가-힣0-9-]+(?:로|길)\d")
 # 목록에 없는 새 광역 이름도 정식 접미로 끝나는 첫 부분이 부산이 아니면 타 지역으로 본다(예: 통합특별시).
 _OTHER_SUFFIX = re.compile(r"(?!부산)[가-힣]{2,10}?(특별시|광역시|특별자치시|특별자치도|통합특별시)")
 
@@ -98,7 +100,8 @@ def district_of(address: str) -> str | None:
     # 실제 원천에 '부산 사상구 …'처럼 시 이름을 줄여 쓴 주소가 있다(2026-11-28 확인).
     if len(words) >= 2 and words[0] in ("부산광역시", "부산") and words[1] in DISTRICTS:
         return words[1]
-    return None
+    key = address_key(address)
+    return key[0] if key else None
 
 
 def address_region(address: str | None) -> str:
@@ -106,10 +109,12 @@ def address_region(address: str | None) -> str:
     if not address:
         return "unknown"
     first, compact = address.split(" ")[0], re.sub(r"\s+", "", address)
-    if compact.startswith("부산광역시") or first == "부산":
+    if compact.startswith("부산광역시") or first == "부산" or (compact.startswith("부산") and address_key(address)):
         return "busan"
     # 4차 독립 검증: '서울특별시중구 …'처럼 공백 없이 붙은 주소가 미확인으로 분류되던 결함.
     if compact.startswith(_OTHER_FULL) or first in _OTHER_SHORT or _SHORT_WITH_DISTRICT.fullmatch(first) or _OTHER_SUFFIX.match(first):
+        return "other"
+    if _COMPACT_FOREIGN_ROAD.match(compact):
         return "other"
     return "unknown"
 

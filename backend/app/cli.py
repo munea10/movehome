@@ -247,7 +247,7 @@ def collect_school_locations(file: str, dry_run: bool) -> int:
         return 1
     print(f"좌표 연결 완료(파일 SHA-256 {result.parsed.sha256})")
     _print_locations(result.parsed.stats, result.stats["schools"], result.matched)
-    for key in ("linked_new", "linked_updated", "linked_unchanged", "held_coordinate_jump"):
+    for key in ("linked_new", "linked_updated", "linked_unchanged", "held_coordinate_jump", "held_missing_anchor"):
         print(f"  {key}: {result.stats[key]}건")
     return 0
 

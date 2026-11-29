@@ -179,14 +179,14 @@ def test_upgrade_from_0001_0004_preserves_rows_and_sources(pg_schema):
     from psycopg.rows import dict_row
     with psycopg.connect(pg_schema[1], autocommit=True, row_factory=dict_row) as conn:
         all_migrations = load_migrations()
-        assert [m.version for m in all_migrations] == [f"{n:04d}" for n in range(1, 15)]  # 번호 중복·누락 없음
+        assert [m.version for m in all_migrations] == [f"{n:04d}" for n in range(1, 16)]  # 번호 중복·누락 없음
         assert migrate(conn, [m for m in all_migrations if m.version <= "0004"]) == ["0001", "0002", "0003", "0004"]
         conn.execute("UPDATE data_sources SET base_date = '2026-11-26', collected_at = '2026-11-26T03:00:00+09:00' WHERE id = 'DATA-01'")
         conn.execute("""INSERT INTO benefits (id, title, agency, level, target, summary, content, apply_method, url, source_id)
                         VALUES ('syn1', '합성 혜택', '부산광역시', 'city', '합성', '합성', '합성', '방문', 'https://example.org/1', 'DATA-01')""")
         conn.execute("INSERT INTO collection_jobs (dataset, status, trigger) VALUES ('benefits', 'queued', 'manual')")
         before = conn.execute("SELECT id, base_date, collected_at, usage_terms FROM data_sources WHERE id IN ('DATA-01', 'DATA-07') ORDER BY id").fetchall()
-        assert migrate(conn) == [f"{n:04d}" for n in range(5, 15)]
+        assert migrate(conn) == [f"{n:04d}" for n in range(5, 16)]
         assert migrate(conn) == []  # 재실행 무변경
         after = conn.execute("SELECT id, base_date, collected_at, usage_terms FROM data_sources WHERE id IN ('DATA-01', 'DATA-07') ORDER BY id").fetchall()
         assert before == after

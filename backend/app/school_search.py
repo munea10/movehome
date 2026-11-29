@@ -66,6 +66,7 @@ def _station(conn: psycopg.Connection, text: str) -> Location | None:
 def _school(conn: psycopg.Connection, text: str, today: date) -> Location | None:
     rows = [r for r in conn.execute(
         """SELECT name, lat, lng FROM schools WHERE withdrawn_at IS NULL AND lat IS NOT NULL AND location_address = address
+             AND location_source_id = 'DATA-05-LOC'
              AND location_review IS NULL AND (founded_on IS NULL OR founded_on <= %s)""",
         (today,),
     ).fetchall() if name_key(r["name"]) == name_key(text)]
@@ -116,7 +117,8 @@ def _coverage(conn: psycopg.Connection, today: date) -> dict:
     row = conn.execute(
         """SELECT count(*) AS total,
                   count(*) FILTER (WHERE address IS NULL) AS address_missing,
-                  count(*) FILTER (WHERE lat IS NULL OR location_address IS DISTINCT FROM address OR location_review IS NOT NULL) AS unlocated
+                  count(*) FILTER (WHERE lat IS NULL OR location_address IS DISTINCT FROM address
+                      OR location_source_id IS DISTINCT FROM 'DATA-05-LOC' OR location_review IS NOT NULL) AS unlocated
            FROM schools WHERE withdrawn_at IS NULL AND level = ANY(%s) AND (founded_on IS NULL OR founded_on <= %s)""",
         (K12, today),
     ).fetchone()

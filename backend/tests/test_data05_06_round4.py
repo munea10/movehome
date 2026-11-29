@@ -129,8 +129,8 @@ def test_r4_pageable_greater_than_total_is_not_complete():
 
 def test_r4_empty_page_with_is_end_false_is_not_complete():
     svc, _ = service((200, body([], total=0, is_end=False)))
-    result = svc.nearby("CE7", CENTER, 100)
-    assert result.complete is False
+    with pytest.raises(ms.MapError, match="MAP_BAD_RESPONSE"):
+        svc.nearby("CE7", CENTER, 100)
 
 
 @pytest.mark.parametrize("bad", [{"x": "abc"}, {"y": "NaN"}, {"x": "inf"}, {"y": "0"}, {"x": 129.1}, {"id": ""}, {"place_name": None}])

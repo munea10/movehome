@@ -66,7 +66,8 @@ def _loose(term: str) -> _Loose | None:
 
 
 def _segments(text: str) -> tuple[str, list[str], bool]:
-    """(적용 부분, 제외 부분 목록, 나머지 지역 적용 여부 불명). 알 수 없는 제외 형태는 전체를 제외 후보 + 불명으로 본다."""
+    """(적용 부분, 제외 범위 목록, 나머지 지역 적용 여부 불명)."""
+    text = text.translate(str.maketrans("[]", "()"))
     if "제외" not in text:
         return text, [], False
     excluded: list[str] = []
@@ -94,6 +95,7 @@ def _segments(text: str) -> tuple[str, list[str], bool]:
 _NAME = r"[가-힣]+(?:\d+(?:[#~]\d+)*)?(?:동|리|읍|면|가|구|군)"
 _ELEMENT = re.compile(rf"({_NAME})(?:\((.*)\))?(§P§)?")
 _SEP = set("+,/、 ")
+_KNOWN_ALIASES = {"부민(부용)동": "부민동"}  # 원천의 확인된 병기만 허용한다.
 
 
 def _prepare(text: str) -> str:
@@ -101,11 +103,12 @@ def _prepare(text: str) -> str:
     s = re.sub(r"(\d)\s*[,.·ㆍ]\s*(?=\d)", r"\1#", s)  # 번호 목록 '1,4'·'1·2'·'1.3' → '1#4'
     s = re.sub(r"([가-힣])\s+(?=\d)", r"\1", s)  # '괴정 1~3동' → '괴정1~3동'
     s = re.sub(r"\s*~\s*", "~", s)
-    s = re.sub(r"([가-힣]+)\(([가-힣]+)\)(동|리)", r"\1\3", s)  # '부민(부용)동' → '부민동'(옛 이름 병기)
+    for alias, canonical in _KNOWN_ALIASES.items():
+        s = _token(alias).sub(lambda match: match[0][:-len(alias)] + canonical, s)
     return s.strip()
 
 
-def _split(text: str) -> list[str] | None:
+def _split(text: str, separators: set[str] = _SEP) -> list[str] | None:
     """괄호 깊이를 지키며 구분자(+ , / 、 공백)로 나눈다. 괄호가 맞지 않으면 None."""
     parts, buf, depth = [], [], 0
     for ch in text:
@@ -115,7 +118,7 @@ def _split(text: str) -> list[str] | None:
             depth -= 1
             if depth < 0:
                 return None
-        if depth == 0 and ch in _SEP:
+        if depth == 0 and ch in separators:
             if buf:
                 parts.append("".join(buf))
             buf = []
@@ -169,12 +172,40 @@ def _strict(q: str, area: str, included: str) -> tuple[str, str | None]:
 
 
 def _balanced(text: str) -> bool:
-    depth = 0
+    pending = []
+    closing = {")": "(", "]": "["}
     for ch in text:
-        depth += (ch == "(") - (ch == ")")
-        if depth < 0:
+        if ch in closing.values():
+            pending.append(ch)
+        elif ch in closing and (not pending or pending.pop() != closing[ch]):
             return False
-    return depth == 0
+    return not pending
+
+
+def _mentions(text: str, exact: re.Pattern, loose: _Loose | None) -> bool:
+    # '초량(일부)동'을 초량동 관련 문구로만 찾는다. 판정용 지역명으로는 사용하지 않는다.
+    joined = re.sub(r"(?<=[가-힣])(?:\([^()]*\)|\[[^\[\]]*\])(?=[동리읍면가])", "", text)
+    return bool(exact.search(text) or exact.search(joined) or (loose and loose.search(text)))
+
+
+def _excluded_scope(q: str, scopes: list[str], exact: re.Pattern, loose: _Loose | None) -> str | None:
+    uncertain = False
+    for scope in scopes:
+        # 쉼표 등으로 나뉜 각 절을 검사하되, 한 절 안의 '초량동 일부' 같은 조건을 이름에서 떼지 않는다.
+        for part in _split(_prepare(scope), _SEP - {" "}) or ():
+            elements = _parse(part)
+            if elements is None:
+                if part == q and _CONDITION.search(q):  # 지역이 아닌 명시된 건물 등의 이름 자체를 질의함
+                    return "excluded"
+                uncertain |= _mentions(part, exact, loose)
+                continue
+            for name, children, partial in elements:
+                if not partial and (q in children or (q == name and not children)):
+                    return "excluded"
+                if q == name or q in children:
+                    uncertain = True
+            uncertain |= _mentions(part, exact, loose)
+    return "uncertain" if uncertain else None
 
 
 def _whole_district(district: str, area: str, target: str) -> bool:
@@ -192,10 +223,9 @@ def classify(query: str, management_area: str | None, target_area: str | None,
         return None, None
     area, target = _norm(management_area or ""), _norm(target_area or "")
     exact, loose = _token(q), _loose(q)
-    if "제외" in target and not _balanced(target):
-        # 괄호가 맞지 않는 제외 문구는 제외 범위를 확정할 수 없다(앞부분 전체를 제외로 보지 않음).
-        if exact.search(target) or exact.search(area) or (loose and loose.search(target)):
-            return "uncertain", "제외 문구의 괄호가 맞지 않아 범위를 확정할 수 없음(원문 확인)"
+    if not _balanced(target) or not _balanced(area):
+        if _mentions(target, exact, loose) or _mentions(area, exact, loose):
+            return "uncertain", "원천 문구의 괄호가 맞지 않아 범위를 확정할 수 없음(원문 확인)"
         return None, None
     if district and _whole_district(district, area, target):
         # 구·군 전체 규칙: 구·군 이름 질의는 적용. 동·리 이름은 지명 사전이 없어 그 구·군 소속인지 확인할 수 없으므로 uncertain.
@@ -205,10 +235,11 @@ def classify(query: str, management_area: str | None, target_area: str | None,
             return "uncertain", f"{district} 전체에 적용되는 규칙(조회 지역의 {district} 소속은 원문·주소로 확인)"
         return None, None
     included, excluded, remainder_unknown = _segments(target)
-    if any(exact.search(seg) for seg in excluded):
+    exclusion = _excluded_scope(q, excluded, exact, loose)
+    if exclusion == "excluded":
         return "excluded", "원천 대상지역에 제외로 표시"
-    if any(loose and loose.search(seg) for seg in excluded):
-        return "uncertain", "제외 목록에 줄여 쓴 표기로 나옴"
+    if exclusion == "uncertain":
+        return "uncertain", "제외 범위가 지역의 일부이거나 원문 확인 필요"
     if "(§일부§)" in included and re.search(rf"{re.escape(q)}\((§일부§)\)", re.sub(r"\s+", "", included)):
         return "uncertain", "해당 지역 안의 일부가 제외됨"
     if exact.search(included) or exact.search(area):
@@ -217,8 +248,8 @@ def classify(query: str, management_area: str | None, target_area: str | None,
             # 동 이름이 맞아도 주거 형태·특정 건물 등 원천의 추가 조건을 충족하는지는 알 수 없다.
             return "uncertain", f"원천 적용 조건 확인 필요({'·'.join(conditions)})"
         return _strict(q, area, included)
-    if (loose and (loose.search(included) or loose.search(area))):
-        return "uncertain", "줄여 쓴 표기로만 일치"
+    if _mentions(included, exact, loose) or _mentions(area, exact, loose):
+        return "uncertain", "지역 표기 또는 적용 범위 확인 필요"
     if remainder_unknown and (exact.search(area) or not area.strip()):
         return "uncertain", "제외 지역 외 나머지에 적용되는 규칙"
     return None, None

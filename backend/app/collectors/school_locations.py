@@ -14,8 +14,7 @@
 - 이미 연결된 학교가 새 파일에서 연결되지 않으면(누락·주소 불일치 등) 전체를 반영하지 않는다(누락만으로 좌표를 지우지 않음).
 - 반영은 한 트랜잭션. 학교정보 기준일(base_date)과 좌표 기준일(location_base_date)을 따로 둔다.
 - 학교 수집과 같은 advisory lock을 쓴다. 반영 트랜잭션 안에서 학교 행을 잠그고 매칭에 쓴 주소가 지금도 같은지 다시 확인한다(S1).
-- 같은 학교·같은 주소인데 좌표가 MAX_COORD_SHIFT_M보다 멀리 바뀌면 자동 반영하지 않고 검토 대상으로 남긴다(S3).
-  NEIS 주소와 위치 자료 주소가 함께 새 주소로 바뀐 경우(두 공식 원천이 이전을 함께 보여 줌)는 이전으로 보고 반영한다.
+- 학교별 고정 기준에서 MAX_COORD_SHIFT_M보다 멀어지면 검토 대상으로 남긴다. 주소 변경도 이 검토를 건너뛰지 않는다.
 """
 import csv
 import hashlib
@@ -32,6 +31,7 @@ from pathlib import Path
 import psycopg
 
 from app.repositories import CollectionJobRepository, DataSourceRepository, JobConflict, SchoolRepository
+from app.school_addresses import address_key
 
 from . import CollectError
 from .schools import DATASET, KST, SCHOOLS_LOCK_ID, SOURCE_ID as SCHOOL_SOURCE_ID
@@ -55,11 +55,6 @@ _LOCK_ID = SCHOOLS_LOCK_ID  # 학교 수집과 같은 잠금(동시 실행 금�
 MAX_COORD_SHIFT_M = 500
 _ID = re.compile(r"[A-Za-z0-9]{1,20}")
 _DATE = re.compile(r"(\d{4})-(\d{2})-(\d{2})")
-_DISTRICT = re.compile(r"^(?:부산광역시|부산)\s*(\S+?[구군])\s+")
-# 도로명주소의 '도로명 건물번호'(읍·면 다음, 괄호·건물명 앞). 예: '기장읍 읍내로 69' → ('읍내로', '69')
-_ROAD = re.compile(r"(?:^|\s)(\S*?(?:로|길))\s*(\d+(?:-\d+)?)호?(?=\s|$|,|\()")
-# 도로명은 붙여 쓰는 것이 표준 표기다('다대로22번길'). 실제 NEIS 주소에는 '다대로 22번길'처럼 띄어 쓴 값이 있다(2026-11-28 확인).
-_SPLIT_ROAD = re.compile(r"(\S+(?:로|길))\s+(\d+번?(?:가|안)?길)(?=\s)")
 
 
 def _clean(value: object) -> str:
@@ -71,18 +66,6 @@ def _clean(value: object) -> str:
 def name_key(name: str) -> str:
     """학교명 비교용(띄어쓰기만 무시). 다른 글자는 바꾸지 않는다."""
     return re.sub(r"\s+", "", unicodedata.normalize("NFC", name))
-
-
-def address_key(address: str) -> tuple[str, str, str] | None:
-    """도로명주소 → (구·군, 도로명, 건물번호). 형식을 읽을 수 없으면 None."""
-    text = _SPLIT_ROAD.sub(r"\1\2", re.sub(r"\([^)]*\)", " ", _clean(address)))
-    district = _DISTRICT.match(text)
-    if not district:
-        return None
-    road = _ROAD.search(text[district.end():])
-    if not road:
-        return None
-    return district.group(1), road.group(1), road.group(2)
 
 
 def _date(value: object) -> date | None:
@@ -313,16 +296,18 @@ def load(conn: psycopg.Connection, parsed: ParsedFile, matched: MatchResult, add
         old = current[link.school_id]
         matched_address = addresses[link.school_id]
         if old["lat"] is not None:
-            # 4차 독립 검증: 주소 문자열이 조금만 바뀌어도(괄호 부기 등) 검사를 건너뛰던 결함. 주소 변경 여부와 관계없이
-            # 검증된 좌표에서 기준보다 멀리 옮기는 것은 자동 반영하지 않는다(실제 이전도 공식 근거가 더 필요하므로 검토 보류).
-            shift = straight_distance_m(LatLng(old["lat"], old["lng"]), LatLng(link.row.lat, link.row.lng))
-            if shift > MAX_COORD_SHIFT_M:
-                old_key = address_key(old["location_address"]) if old["location_address"] else None
+            shift = None
+            if old["location_source_id"] == SOURCE_ID and old["location_anchor_lat"] is not None:
+                anchor = LatLng(old["location_anchor_lat"], old["location_anchor_lng"])
+                shift = straight_distance_m(anchor, LatLng(link.row.lat, link.row.lng))
+            if shift is None or shift > MAX_COORD_SHIFT_M:
+                old_key = address_key(old["location_address"])
                 same_place = old_key is not None and old_key == address_key(matched_address)
                 # 표기만 바뀐 주소(정규화 키 같음)면 검증된 좌표가 여전히 그 주소의 위치이므로 연결 근거 주소만 새 표기로 맞춘다.
                 # 실질적으로 바뀐 주소면 근거 주소를 그대로 두어 이전 좌표가 새 주소의 위치로 노출되지 않게 한다(location_stale).
-                repo.hold_location(link.school_id, link.row, int(round(shift)), matched_address if same_place else None)
-                counts["held"] += 1
+                repo.hold_location(link.school_id, link.row, None if shift is None else round(shift),
+                                   matched_address if same_place else None)
+                counts["unverified" if shift is None else "held"] += 1
                 continue
         try:
             counts[repo.set_location(link.school_id, link.row, SOURCE_ID, parsed.sha256, addresses[link.school_id])] += 1
@@ -333,7 +318,7 @@ def load(conn: psycopg.Connection, parsed: ParsedFile, matched: MatchResult, add
     if applied is not None:
         DataSourceRepository(conn).mark_collected(SOURCE_ID, applied)
     return {"linked_new": counts["new"], "linked_updated": counts["updated"], "linked_unchanged": counts["unchanged"],
-            "held_coordinate_jump": counts["held"]}
+            "held_coordinate_jump": counts["held"], "held_missing_anchor": counts["unverified"]}
 
 
 def link(conn: psycopg.Connection, path: Path, *, now: datetime | None = None, trigger: str = "manual") -> LinkResult:
