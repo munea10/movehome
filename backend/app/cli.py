@@ -792,6 +792,8 @@ def main(argv: list[str] | None = None) -> int:
     index = sub.add_parser("index", help="벡터 색인")
     index.add_argument("dataset", choices=["documents", "benefits"])
     index.add_argument("--force", action="store_true", help="내용이 같아도 새 컬렉션에 다시 만든다")
+    index.add_argument("--confirm-switch", action="store_true",
+                       help="documents: 새 색인을 만들고 서비스 검색 대상을 바꾼다(B 승인 후에만). 없으면 바꾸지 않는다")
     models = sub.add_parser("models", help="로컬 모델")
     models.add_argument("action", choices=["download", "download-ocr"])
     q = sub.add_parser("query", help="저장된 역·배출 규칙 조회")
@@ -841,6 +843,11 @@ def main(argv: list[str] | None = None) -> int:
             return collect_waste(args.file, args.downloaded_at, args.download_url, args.base_date, args.dry_run, args.mode)
         return collect_benefits(args.dry_run)
     if args.command == "index":
+        if args.dataset == "documents" and not args.confirm_switch:
+            # 정착 상담 색인 전환은 이용 승인 확인 뒤 사람이 정한다. 먼저 scripts/rag_candidate.py check로 후보 색인을 점검한다.
+            print("정착 상담 색인을 바꾸지 않았습니다. 승인 문서만으로 만든 후보는 'python scripts/rag_candidate.py check'로 점검하고, "
+                  "B 승인 후 '--confirm-switch'를 붙여 실행하세요(이용 가능 문서만 색인, 기존 컬렉션은 지우지 않음).", file=sys.stderr)
+            return 2
         return index_documents(args.force) if args.dataset == "documents" else index_benefits()
     if args.command == "models":
         return download_ocr_models() if args.action == "download-ocr" else download_models()

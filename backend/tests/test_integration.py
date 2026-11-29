@@ -69,7 +69,7 @@ def test_cli_rejects_unknown_dataset():
 
 
 def test_admin_job_list_covers_integrated_collectors():
-    assert set(DATASETS) == {"benefits", "rent", "stations", "waste", "schools", "documents", "rent_csv", "admin_dongs"}
+    assert set(DATASETS) == {"benefits", "rent", "stations", "waste", "schools", "documents", "rent_csv", "admin_dongs", "benefits_index", "documents_index"}
 
 
 def test_rent_lock_ids_are_unique():
@@ -180,14 +180,14 @@ def test_upgrade_from_0001_0004_preserves_rows_and_sources(pg_schema):
     from psycopg.rows import dict_row
     with psycopg.connect(pg_schema[1], autocommit=True, row_factory=dict_row) as conn:
         all_migrations = load_migrations()
-        assert [m.version for m in all_migrations] == [f"{n:04d}" for n in range(1, 16)]  # 번호 중복·누락 없음
+        assert [m.version for m in all_migrations] == [f"{n:04d}" for n in range(1, 17)]  # 번호 중복·누락 없음
         assert migrate(conn, [m for m in all_migrations if m.version <= "0004"]) == ["0001", "0002", "0003", "0004"]
         conn.execute("UPDATE data_sources SET base_date = '2026-11-26', collected_at = '2026-11-26T03:00:00+09:00' WHERE id = 'DATA-01'")
         conn.execute("""INSERT INTO benefits (id, title, agency, level, target, summary, content, apply_method, url, source_id)
                         VALUES ('syn1', '합성 혜택', '부산광역시', 'city', '합성', '합성', '합성', '방문', 'https://example.org/1', 'DATA-01')""")
         conn.execute("INSERT INTO collection_jobs (dataset, status, trigger) VALUES ('benefits', 'queued', 'manual')")
         before = conn.execute("SELECT id, base_date, collected_at, usage_terms FROM data_sources WHERE id IN ('DATA-01', 'DATA-07') ORDER BY id").fetchall()
-        assert migrate(conn) == [f"{n:04d}" for n in range(5, 16)]
+        assert migrate(conn) == [f"{n:04d}" for n in range(5, 17)]
         assert migrate(conn) == []  # 재실행 무변경
         after = conn.execute("SELECT id, base_date, collected_at, usage_terms FROM data_sources WHERE id IN ('DATA-01', 'DATA-07') ORDER BY id").fetchall()
         assert before == after
@@ -369,3 +369,9 @@ def test_groq_unused_reservation_returns_slot_to_postgresql(db_conn, pg_schema):
         assert quota.acquire() == 1
     finally:
         db.close()
+
+
+def test_settlement_index_switch_needs_explicit_confirmation(capsys):
+    """정착 상담 색인 전환은 B 승인 후 --confirm-switch로만 한다(없으면 DB·ChromaDB에 연결하지 않고 멈춘다)."""
+    assert cli_main(["index", "documents"]) == 2
+    assert "--confirm-switch" in capsys.readouterr().err

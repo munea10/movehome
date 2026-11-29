@@ -116,7 +116,7 @@ def test_kakao_empty_result_is_valid_and_provider_cutoff_is_incomplete():
 
 def test_anchor_upgrade_seeds_official_coordinates_only(pg_schema, tmp_path):
     with psycopg.connect(pg_schema[1], autocommit=True, row_factory=dict_row) as conn:
-        assert migrate(conn, load_migrations()[:-1])[-1] == "0014"
+        assert migrate(conn, [m for m in load_migrations() if m.version <= "0014"])[-1] == "0014"
         collect(conn, neis_rows(3))
         conn.execute("""
             UPDATE schools SET lat = 35.17, lng = 129.07, location_address = address,
@@ -125,7 +125,7 @@ def test_anchor_upgrade_seeds_official_coordinates_only(pg_schema, tmp_path):
                 location_base_date = '2026-10-01', location_file_sha256 = repeat('a', 64), location_linked_at = now()
             WHERE id IN ('7150000', '7150001')
         """)
-        assert migrate(conn) == ["0015"]
+        assert migrate(conn) == ["0015", "0016"]  # 0016(색인 작업 종류)은 학교 표와 무관
         assert migrate(conn) == []
         rows = conn.execute("SELECT location_anchor_lat, location_anchor_lng FROM schools ORDER BY id").fetchall()
         assert [tuple(r.values()) for r in rows] == [(35.17, 129.07), (None, None), (None, None)]
