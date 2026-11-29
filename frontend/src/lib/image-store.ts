@@ -130,6 +130,8 @@ export type ImageReply = {
   /** 구·군을 고르면 배출 정보를 안내할 수 있는 상태(UC-004 E3) */
   needsDistrict: boolean
   sources: Source[]
+  /** 'local': 외부 전송 없이 서버의 로컬 글자 인식(OCR)만으로 읽은 결과(팀 합의 전 확장) */
+  analysisMode?: 'local' | 'vlm'
 }
 
 export function toImageReply(response: ImageChatResponse): ImageReply {
@@ -140,6 +142,7 @@ export function toImageReply(response: ImageChatResponse): ImageReply {
     imageType: response.imageType,
     noEvidence: response.noEvidence,
     isMock: response.isMock === true,
+    ...(response.analysisMode === 'local' || response.analysisMode === 'vlm' ? { analysisMode: response.analysisMode } : {}),
     answer: response.answer === null ? null : mask(response.answer),
     notice: response.notice && {
       title: mask(response.notice.title),

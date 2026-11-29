@@ -53,6 +53,7 @@ const wasteWithoutSource = (waste: unknown) =>
 export function isValidImageResponse(body: unknown): boolean {
   const mock = isMockEnabledFor('image')
   if (!isRecord(body) || !isText(body.messageId) || typeof body.masked !== 'boolean') return false
+  if (body.analysisMode !== undefined && body.analysisMode !== 'local' && body.analysisMode !== 'vlm') return false
   if (!(mock ? body.isMock === true : body.isMock === undefined || body.isMock === false)) return false
   const { noEvidence, answer, sources, imageType, notice, waste } = body
   if (!['notice', 'waste', 'unknown'].includes(imageType as string) || !Array.isArray(sources)) return false

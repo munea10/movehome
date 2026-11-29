@@ -163,6 +163,9 @@ export function ImageAnswer({ turn, onRetry, onChooseDistrict }: { turn: Turn; o
                 {reply.imageType === 'notice' ? '안내문 요약' : reply.imageType === 'waste' ? '배출 안내' : '사진 확인'}
               </span>
               {reply.isMock && <MockBadge />}
+              {reply.analysisMode === 'local' && (
+                <span className="rounded-full bg-lavender-50 px-2.5 py-0.5 text-xs text-ink-muted">로컬 글자 인식 · 사진 외부 전송 없음</span>
+              )}
             </div>
             {reply.isMock && (
               <p className="mt-3 rounded-lg border border-taupe bg-sand px-3 py-2 text-[13px] leading-relaxed text-sand-ink">
@@ -171,7 +174,11 @@ export function ImageAnswer({ turn, onRetry, onChooseDistrict }: { turn: Turn; o
             )}
             {reply.noEvidence ? (
               <div className="mt-3">
-                <NoEvidenceState text="사진 속 내용을 알아보지 못했어요. 글자가 선명하게 보이도록 더 밝고 선명한 사진을 다시 올려 주세요." />
+                <NoEvidenceState
+                  text={reply.analysisMode === 'local'
+                    ? '이 환경에서는 사진 속 글자만 읽을 수 있고 물품 모양은 알아보지 못해요. 안내문은 글자가 선명하게 보이도록 다시 찍어 주시고, 버릴 물품은 질문에 물품 이름(예: 소파, 건전지)을 함께 적어 주세요.'
+                    : '사진 속 내용을 알아보지 못했어요. 글자가 선명하게 보이도록 더 밝고 선명한 사진을 다시 올려 주세요.'}
+                />
               </div>
             ) : (
               <>
@@ -185,6 +192,9 @@ export function ImageAnswer({ turn, onRetry, onChooseDistrict }: { turn: Turn; o
                     <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-coral-ink" />
                     물품 종류와 배출 방법은 달라질 수 있어요. 배출 전에 해당 구·군의 최신 안내를 꼭 확인해 주세요.
                   </p>
+                )}
+                {reply.analysisMode === 'local' && reply.imageType === 'waste' && (
+                  <p className="mt-3 text-[13px] leading-relaxed text-ink-muted">사진 속 물품을 인식한 것이 아니라 질문에 적은 물품 이름으로 배출 종류를 정했어요.</p>
                 )}
                 {reply.imageType === 'notice' && (
                   <p className="mt-4 flex items-start gap-2 border-t border-line pt-3 text-[13px] leading-relaxed text-ink-muted">

@@ -85,9 +85,10 @@ export function isValidChatResponse(body: unknown): boolean {
   // 대화 식별자는 서버가 정한 형식만 받는다(없거나 null이면 이전 대화를 보내지 않는다).
   const validConversation = body.conversationId === undefined || body.conversationId === null ||
     (isString(body.conversationId) && /^[A-Za-z0-9_-]{16,64}$/.test(body.conversationId))
-  const validClarify = body.clarify === undefined || (body.noEvidence === true && ['district', 'ageGroup', 'householdType'].includes(String(body.clarify)))
+  const validClarify = body.clarify === undefined || (body.noEvidence === true && ['district', 'ageGroup', 'householdType', 'conditions', 'location'].includes(String(body.clarify)))
   const validReason = body.noEvidenceReason === undefined || (body.noEvidence === true && body.noEvidenceReason === 'no_source')
-  return validMode && validConversation && validClarify && validReason && hasValidAnswer(body, mockEnabled) && hasValidIntentResult(body)
+  const validClassifier = body.classifier === undefined || body.classifier === 'rule'
+  return validMode && validConversation && validClarify && validReason && validClassifier && hasValidAnswer(body, mockEnabled) && hasValidIntentResult(body)
 }
 
 /** 새 대화: 서버에서 이전 대화 맥락(해시)을 지우고 그 대화의 진행 중 요청을 취소한다(H3). */

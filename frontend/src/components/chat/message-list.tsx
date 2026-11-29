@@ -10,8 +10,8 @@ import { SourceList } from './source-list'
 const NO_EVIDENCE_TEXT = {
   other: '무브홈은 부산 정착 정보(전입 절차, 동네, 혜택, 학교 등)에 대한 질문에 답해요. 부산 생활과 관련된 질문으로 바꿔 보세요.',
   // 실제 API에서 아직 연결하지 않은 기능이나 조건이 더 필요한 경우. 가짜 결과 대신 이유를 알린다.
-  neighborhood: '동네 추천은 아직 실제 데이터에 연결되지 않아 상담에서 답하지 않아요.',
-  school: '학교 정보는 아직 실제 데이터에 연결되지 않아 상담에서 답하지 않아요.',
+  neighborhood: '동네 정보를 확인할 수 있는 자료를 찾지 못했어요. 동네 추천 화면에서 생활 조건으로 다시 찾아보세요.',
+  school: '학교 정보를 확인할 수 있는 자료를 찾지 못했어요. 학교 정보 화면에서 동네나 역 이름으로 찾아보세요.',
   benefit: '혜택을 조회하려면 구·군, 연령대, 가구 형태가 모두 필요해요. 질문에 함께 적거나, 지원 혜택 화면에서 조건을 골라 조회해 주세요.',
   default: '확인 가능한 공공 자료를 찾지 못해 답변을 드리기 어려워요. 질문을 더 구체적으로 바꾸거나, 해당 기관에 직접 문의해 주세요.',
 } as const
@@ -21,6 +21,8 @@ const CLARIFY_TEXT = {
   district: '어느 구·군 기준인지 알려 주세요. 질문에 구·군 이름을 하나만 함께 적어 주시면 그 지역 자료로 찾아볼게요.',
   ageGroup: '연령이 대화와 저장한 생활 조건에서 서로 달라요. 질문에 나이를 함께 적어 주세요.',
   householdType: '가구 형태가 대화와 저장한 생활 조건에서 서로 달라요. 질문에 가구 형태(1인 가구, 부부 등)를 함께 적어 주세요.',
+  conditions: '동네를 추천하려면 생활 조건(직장·학교 위치, 예산 등)이 필요해요. 생활 조건 화면에서 저장한 뒤 다시 물어봐 주세요. 특정 동네가 궁금하면 동 이름을 함께 적어 주세요.',
+  location: '어느 곳 기준인지 알려 주세요. 역 이름(예: 서면역)이나 동 이름(예: 해운대구 우제1동)을 질문에 함께 적어 주세요.',
 } as const
 
 function noEvidenceText({ intent, isMock, clarify, noEvidenceReason }: ChatReply): string {
@@ -104,6 +106,9 @@ function AssistantBlock({ turn, onRetry }: { turn: Turn; onRetry?: () => void })
                 {INTENT_LABEL[response.intent]}
               </span>
               {response.isMock === true && <MockBadge />}
+              {response.classifier === 'rule' && (
+                <span className="rounded-full bg-lavender-50 px-2.5 py-0.5 text-xs text-ink-muted">AI 없이 낱말 규칙으로 분류(내부 시연)</span>
+              )}
             </div>
             {response.noEvidence ? (
               <div className="mt-3">

@@ -64,6 +64,8 @@ export type Neighborhood = {
   score?: { total: number; components: Record<string, number> }
   /** 지도에 표시할 인근 선호 시설 위치(FR-008, 계약 초안에 추가 제안). 자료 없으면 null 또는 생략 */
   facilities?: NearbyFacility[] | null
+  /** 직장·학교 위치까지 직선거리(실제 통근 시간 아님, 실제 백엔드만, 팀 합의 전 확장) */
+  workplace?: { label: string; distanceM: number } | null
   sources: Source[]
 }
 
@@ -220,7 +222,9 @@ export type ChatResponse = MockMeta & {
   /** 이어지는 질문에 보낼 대화 식별자. 세션이 없으면 null(팀 합의 전 확장) */
   conversationId?: string | null
   /** 지역·조건이 서로 다르거나 여럿이라 확인이 필요한 항목(근거 없음 응답에만, 팀 합의 전 확장) */
-  clarify?: 'district' | 'ageGroup' | 'householdType'
+  clarify?: 'district' | 'ageGroup' | 'householdType' | 'conditions' | 'location'
+  /** 의도 분류 방식. 'rule'은 AI 제공자 없이 낱말 규칙으로 나눈 내부 시연 응답(팀 합의 전 확장) */
+  classifier?: 'rule'
   /** 조건은 갖췄지만 질문 주제에 맞는 공공 자료 근거가 없음(근거 없음 응답에만, 팀 합의 전 확장) */
   noEvidenceReason?: 'no_source'
 } & (
@@ -288,6 +292,8 @@ export type ImageChatResponse = MockMeta & {
   messageId: string
   /** 개인정보 마스킹이 적용됐는지(AI-REQ-03) */
   masked: boolean
+  /** 분석 방식(팀 합의 전 확장): local = 외부 전송 없는 로컬 글자 인식, vlm = 비식별화한 사본을 외부 VLM으로 분석 */
+  analysisMode?: 'local' | 'vlm'
 } & (
   | (NoEvidence & { imageType: 'notice' | 'waste' | 'unknown'; notice: null; waste?: null })
   | (GroundedAnswer & (

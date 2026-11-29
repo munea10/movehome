@@ -23,6 +23,7 @@ import {
   toggleFacility, updateDraft,
 } from '@/lib/conditions-store'
 import { checkSession } from '@/lib/session'
+import { canSuggest, suggestLocations, type LocationSuggestion } from '@/api/locations'
 
 const HOUSEHOLD_ICONS: Record<string, LucideIcon> = { single: User, couple: Users, 'with-children': Baby, other: Ellipsis }
 const HOUSING_ICONS: Record<string, LucideIcon> = { monthly: CalendarDays, jeonse: KeyRound }
@@ -60,6 +61,21 @@ export function ConditionsPage() {
   const statusRef = useRef<HTMLElement>(null)
   const formRef = useRef<HTMLFormElement>(null)
   const focusAfterSave = useRef<number | null>(null)
+  const [suggestions, setSuggestions] = useState<LocationSuggestion[]>([])
+
+  // 위치 자동완성(FR-006): 입력이 멈춘 뒤 한 번만 묻고, 이전 요청은 취소한다. 실패하면 후보 없이 직접 입력한다.
+  useEffect(() => {
+    const text = draft.workLocation
+    if (!canSuggest(text)) return
+    const controller = new AbortController()
+    const timer = window.setTimeout(() => {
+      suggestLocations(text, { signal: controller.signal }).then(setSuggestions, () => setSuggestions([]))
+    }, 300)
+    return () => {
+      window.clearTimeout(timer)
+      controller.abort()
+    }
+  }, [draft.workLocation])
 
   useLayoutEffect(() => {
     checkSession()
@@ -151,12 +167,18 @@ export function ConditionsPage() {
                 value={draft.workLocation}
                 onChange={(e) => updateDraft({ workLocation: e.target.value })}
                 autoComplete="off"
+                list="cond-workLocation-suggestions"
                 placeholder="예: 서면역"
                 aria-invalid={Boolean(errors.workLocation)}
                 aria-required="true"
                 aria-describedby={['cond-workLocation-hint', errors.workLocation ? 'cond-workLocation-error' : ''].filter(Boolean).join(' ')}
                 className={cn(inputClass, errors.workLocation ? 'border-coral' : 'border-line-strong')}
               />
+              <datalist id="cond-workLocation-suggestions">
+                {(canSuggest(draft.workLocation) ? suggestions : []).map((s) => (
+                  <option key={s.label} value={s.label}>{s.kind === 'station' ? `도시철도역${s.detail ? ` · ${s.detail}` : ''}` : '행정동'}</option>
+                ))}
+              </datalist>
             </Field>
           </Section>
 
