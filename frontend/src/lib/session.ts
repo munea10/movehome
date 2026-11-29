@@ -130,6 +130,8 @@ export function noteGeneration(sent: SessionMark, value: string | null, reset: b
     if (sent.tabGeneration !== tabGeneration) return // 이미 새 세대로 바꾼 뒤의 늦은 응답
     setGeneration(next)
     expireSession('session-expired', { ended: true, unbind: true })
+    // 이 탭의 데이터를 지운 뒤에만 새 세대를 받는다(입력창 잠금이 저절로 풀리게). 세션 시작은 이 확인이 끝난 뒤에 보낸다.
+    if (next === 'none') refreshGeneration()
     return
   }
   if (tabGeneration === undefined) setGeneration(next)
@@ -137,6 +139,19 @@ export function noteGeneration(sent: SessionMark, value: string | null, reset: b
 }
 export const currentRequestSeq = () => requestSeq
 export const currentSession = () => current
+
+// 초기화(만료·다른 탭 종료)로 세대를 잃은 뒤 새 세대를 받는 확인(조건 조회). api 계층이 등록한다(순환 참조 방지).
+let generationCheck: (() => Promise<unknown>) | null = null
+let regenerating: Promise<unknown> | null = null
+export function registerGenerationCheck(check: () => Promise<unknown>) {
+  generationCheck = check
+}
+function refreshGeneration() {
+  if (!generationCheck || regenerating) return
+  regenerating = generationCheck().catch(() => undefined).finally(() => { regenerating = null })
+}
+/** 진행 중인 세대 확인이 끝날 때까지 기다린다(없으면 바로). 세션 시작 전에 부른다. */
+export const generationSettled = (): Promise<unknown> => regenerating ?? Promise.resolve()
 
 /** 이전 방식 호환(세션 시작 확인은 이제 응답의 세션 식별자로 한다) */
 export function confirmSessionStart(_mark?: SessionMark) {}
@@ -244,7 +259,7 @@ type Message =
   | { type: 'ending' }
   | { type: 'end-failed' }
   | { type: 'active'; session: string }
-  | { type: 'ended'; sessions: string[] }
+  | { type: 'ended'; sessions: string[]; generation?: string }
   | { type: 'conditions'; session: string; cleared?: boolean }
 const channel = typeof BroadcastChannel === 'undefined' ? null : new BroadcastChannel('movehome-session')
 const post = (message: Message) => channel?.postMessage(message)
@@ -345,9 +360,11 @@ channel?.addEventListener('message', ({ data }: MessageEvent<Partial<Message> | 
         else part.expire('session-expired', { ended: true, sentSeq: Infinity })
       }
       generation++
+      adoptEndedGeneration(data.generation)
       return
     }
     if (current === null ? anyData() : ended.includes(current)) expireSession('session-expired', { ended: true, unbind: true })
+    adoptEndedGeneration(data.generation)
   } else if (data?.type === 'conditions' && isId(data.session) && data.session === current) {
     onConditions(data.cleared === true)
   }
@@ -364,10 +381,20 @@ export function announceSessionEnding() {
   post({ type: 'ending' })
 }
 
-/** 서버가 종료를 확인한 세션들을 같은 브라우저의 다른 탭에 알린다(빈 목록이어도 세션에 묶이지 않은 탭은 비운다). */
+/**
+ * 서버가 종료를 확인한 세션들을 같은 브라우저의 다른 탭에 알린다(빈 목록이어도 세션에 묶이지 않은 탭은 비운다).
+ * 종료 응답으로 받은 새 초기화 세대(공개 값, 쿠키 값 아님)를 함께 알린다. 받은 탭은 종료 전 데이터를 먼저 지운 뒤에만 이 세대로 바꾼다.
+ * 그래서 종료 뒤 그 탭에서 새로 입력한 내용의 첫 저장이 '초기화 전 탭'으로 거부되지 않는다(서버의 세대 확인은 그대로).
+ */
 export function announceSessionEnd(sessions: string[]) {
   sessions.forEach((id) => closedSessions.add(id))
-  post({ type: 'ended', sessions })
+  post({ type: 'ended', sessions, ...(tabGeneration && tabGeneration !== 'none' ? { generation: tabGeneration } : {}) })
+}
+
+const GENERATION_VALUE = /^[0-9a-f]{16,128}$/
+/** 종료 알림의 새 세대로 바꾼다. 위에서 이 탭의 종료 전 데이터를 이미 지운 뒤에만 부른다. */
+function adoptEndedGeneration(value: unknown) {
+  if (typeof value === 'string' && GENERATION_VALUE.test(value)) setGeneration(value)
 }
 
 /** 서버가 끝낸 세션에서 풀린다(이 탭이 직접 종료한 경우). */

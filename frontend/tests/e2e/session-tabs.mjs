@@ -332,8 +332,14 @@ class Tab {
   shift(minutes) {
     return this.eval(`(() => { const real = Date.now.bind(Date); Date.now = () => real() + ${minutes} * 60000; document.dispatchEvent(new Event('visibilitychange')) })()`)
   }
-  api(method, base, path, body) {
-    return this.eval(`fetch(${JSON.stringify(base + path)}, { method: ${JSON.stringify(method)}, credentials: 'include', cache: 'no-store'${body ? `, headers: { 'Content-Type': 'application/json' }, body: ${JSON.stringify(JSON.stringify(body))}` : ''} }).then(async (r) => ({ status: r.status, body: await r.text() }))`)
+  api(method, base, path, body, headers = {}) {
+    const all = { ...(body ? { 'Content-Type': 'application/json' } : {}), ...headers }
+    return this.eval(`fetch(${JSON.stringify(base + path)}, { method: ${JSON.stringify(method)}, credentials: 'include', cache: 'no-store', headers: ${JSON.stringify(all)}${body ? `, body: ${JSON.stringify(JSON.stringify(body))}` : ''} }).then(async (r) => ({ status: r.status, body: await r.text() }))`)
+  }
+  /** 앱이 세션 경로 요청에 싣는 머리글(이 탭의 초기화 세대·묶인 세션, 8d23345 C2). 앱과 같은 사용자 흐름으로 직접 요청할 때 쓴다. */
+  async appHeaders() {
+    const [generation, session] = await Promise.all([this.lib('session', '(m) => m.currentGeneration()'), this.lib('session', '(m) => m.currentSession()')])
+    return { ...(generation ? { 'X-MoveHome-Generation': generation } : {}), ...(session ? { 'X-MoveHome-Session': session } : {}) }
   }
   /** 앱을 거치지 않은 요청을 시작만 한다. 결과는 rawResult()로 읽는다. */
   startRaw(method, base, path, body) {
@@ -544,7 +550,12 @@ async function realChecks() {
     assert.equal(canceled, false, '응답이 실제로 브라우저에 도착함')
     assert.ok(setCookie.some((k) => k.startsWith(`${old.name}=`) && /Max-Age=0/i.test(k)), '이전 쿠키 삭제가 실제로 실려 있음')
     await a.ended()
-    await until(async () => (await c.state()).saved === '합성새역', '종료 뒤 새 세션에 저장')
+    // C2(8d23345): 종료 중인 세션에 묶인 탭이 종료와 겹쳐 보낸 저장은 새 세션으로 옮기지 않고 버린다(세션 만료 안내).
+    await until(async () => (await c.state()).saving === false, '겹친 저장 정리')
+    assert.notEqual((await c.state()).saved, '합성새역', '초기화와 겹친 저장은 반영하지 않는다')
+    assert.equal(await a.serverWork(API), null, '서버에 겹친 저장이 없다')
+    // 종료가 끝난 뒤의 새 활동은 새 세션에 저장된다(늦은 DELETE 응답이 새 세션을 건드리지 않는지 아래에서 확인).
+    await c.save({ ...DRAFT, workLocation: '합성새역' })
     await until(async () => (await c.cookies()).every((k) => k.name !== old.name), '이전 쿠키 삭제 적용')
     assert.equal((await c.cookies()).length, 1)
     assert.equal(await c.serverWork(API), '합성새역')
@@ -577,6 +588,8 @@ async function realChecks() {
     const a = await open(`${REAL}/conditions`)
     await a.save()
     const b = await open(`${REAL}/`)
+    // 홈도 입력을 열기 전에 세션을 확인한다(8d23345). 그 조회가 끝난 뒤에 직접 조회를 붙잡는다.
+    await until(async () => ['done', 'error'].includes((await b.state()).restore), '홈 세션 확인')
     const get = proxy.hold('GET', CONDITIONS, 'request')
     await b.startRaw('GET', API, CONDITIONS)
     await get.arrived
@@ -585,7 +598,10 @@ async function realChecks() {
     await a.save({ ...DRAFT, workLocation: '합성새역' })
     const before = (await a.cookies()).map((k) => [k.name, k.value])
     get.release()
-    assert.deepEqual(JSON.parse((await b.rawResult()).body), { conditions: null }, '종료된 세션의 조회는 비어 있음')
+    const late = await b.rawResult()
+    // 종료된 세션 쿠키로 보낸 늦은 조회: 서버는 401(끝난 세대) 또는 빈 조건만 준다. 어느 쪽이든 새 세션의 값은 없다.
+    assert.ok(late.status === 401 || JSON.parse(late.body).conditions === null, '종료된 세션의 조회는 비어 있음')
+    assert.ok(!late.body.includes('합성'), '늦은 조회에 새 세션·이전 세션의 값이 없다')
     assert.deepEqual((await a.cookies()).map((k) => [k.name, k.value]), before)
     assert.equal(await a.serverWork(API), '합성새역')
   })
@@ -598,11 +614,12 @@ async function realChecks() {
     const get = proxy.hold('GET', CONDITIONS, 'response')
     await b.go(`${REAL}/chat`)
     assert.equal(await get.arrived, 200)
-    await b.type('textarea', '합성 상담 초안')
+    // 첫 세션 확인(복원 응답)이 오기 전에는 입력이 잠겨 있다(8d23345: 초기화 전 데이터를 새 세대에 섞지 않음).
+    await until(() => b.eval('document.querySelector("textarea")?.matches(":disabled") === true'), '확인 전 입력 잠김')
     await b.shift(31)
     get.release()
     await get.done
-    await until(async () => (await b.value('textarea')) === '', '초안 삭제')
+    await until(async () => (await b.state()).restore !== 'loading', '늦은 복원 처리')
     await assertCleared(b, '만료된 탭')
     await b.lib('session', '(m) => m.checkSession()')
     assert.equal((await b.state()).saved, null)
@@ -628,8 +645,9 @@ async function realChecks() {
     assert.equal(await a.value('textarea'), '합성 홈 초안')
     await a.shift(31)
     await until(async () => (await a.value('textarea')) === '', '홈 초안 삭제')
-    // 개발 서버의 /src/api/… 소스 요청은 제외한다.
-    assert.deepEqual(a.requests.filter((r) => r.split(' ')[1].startsWith('/api/')), [], '홈은 API를 호출하지 않음')
+    // 개발 서버의 /src/api/… 소스 요청은 제외한다. 홈은 입력을 열기 전 세션 확인(조건 조회)만 하고 그 밖의 API는 부르지 않는다(8d23345).
+    const calls = a.requests.filter((r) => r.split(' ')[1].startsWith('/api/') && !r.startsWith('OPTIONS '))
+    assert.deepEqual(calls.filter((r) => r !== `GET ${CONDITIONS}`), [], '홈은 세션 확인 외 API를 호출하지 않음')
     await a.type('textarea', '합성 다시 입력')
   })
   await check('real', '저장·새로고침 복원·새 대화·초기화의 삭제 범위, 쿠키·저장소', async (open) => {
@@ -703,12 +721,12 @@ async function realChecks() {
     assert.equal((await tabs[0].cookies()).length, 1, '중복 세션 쿠키가 하나로 모인다')
     assert.equal(await tabs[0].serverWork(API), '합성병합2역')
   })
-  await check('real', 'C7 종료 시작(ending) 뒤 묶이지 않은 탭: 이전 초안을 고친 것은 지우고, 비운 뒤 새로 쓴 초안과 빈 탭에 새로 쓴 초안은 남긴다', async (open) => {
+  // 8d23345부터 홈도 입력 전에 세션을 확인해 같은 세션에 묶인다. 묶이지 않은 탭의 C7 규칙은 단위 시험(tests/session.test.mjs)이 확인한다.
+  await check('real', 'C7 종료 중 홈 탭(세션에 묶임): 고친 이전 초안까지 모두 지우고 번호가 남지 않으며, 종료 뒤 새 입력은 남는다', async (open) => {
     const a = await open(`${REAL}/conditions`)
     await a.save()
-    // 홈 화면은 요청을 보내지 않아 세션에 묶이지 않는다(Codex 재현의 '묶이지 않은 탭').
     const [edit, clear, fresh] = [await open(`${REAL}/`), await open(`${REAL}/`), await open(`${REAL}/`)]
-    for (const tab of [edit, clear, fresh]) assert.equal(await tab.lib('session', '(m) => m.currentSession()'), null, '묶이지 않은 탭')
+    for (const tab of [edit, clear, fresh]) await until(async () => (await tab.lib('session', '(m) => m.currentSession()')) !== null, '홈 탭 세션 확인')
     await edit.type('textarea', '합성 전화 010-0000-0000 이전 초안')
     await clear.type('textarea', '합성 이전 초안 둘')
     const del = proxy.hold('DELETE', SESSION, 'response')
@@ -721,12 +739,14 @@ async function realChecks() {
     await fresh.type('textarea', '합성 종료 뒤 새 초안')
     del.release()
     await a.ended()
-    await until(async () => (await edit.value('textarea')) === '', '고친 이전 초안 삭제')
-    await sleep(500)
-    assert.equal(await clear.value('textarea'), '합성 비운 뒤 새 초안', '비운 뒤 새로 쓴 초안은 남는다')
-    assert.equal(await fresh.value('textarea'), '합성 종료 뒤 새 초안', '종료 시작 뒤 새로 쓴 독립 초안은 남는다')
-    assert.ok(!(await edit.text()).includes('010-0000-0000'), '이전 번호가 화면에 남지 않는다')
+    // 묶인 탭은 종료된 세션의 데이터를 모두 지운다(종료와 겹쳐 쓴 입력 포함, 안전한 쪽).
+    for (const tab of [edit, clear, fresh]) await until(async () => (await tab.value('textarea')) === '', '종료된 세션 탭 비움')
+    for (const tab of [edit, clear, fresh]) assert.ok(!(await tab.text()).includes('010-0000-0000'), '이전 번호가 화면에 남지 않는다')
     assert.deepEqual(await a.cookies(), [])
+    // 종료가 끝난 뒤의 새 입력은 새 세대로 열린 입력창에 남는다.
+    await fresh.type('textarea', '합성 종료 뒤 새 입력')
+    await sleep(500)
+    assert.equal(await fresh.value('textarea'), '합성 종료 뒤 새 입력', '종료 뒤 새 입력은 남는다')
   })
   await check('real', 'C7 종료가 실패하면 ending 뒤에 고친 초안도 지우지 않는다', async (open) => {
     const a = await open(`${REAL}/conditions`)
@@ -789,17 +809,20 @@ async function realChecks() {
       assert.ok(!canceled && setCookie.length > 0, '늦은 Set-Cookie가 실제로 도착함')
       await until(async () => !(await b.state()).saving, '저장 정리')
       const late = { ...BODY, workLocation: '합성종료전초안역' }
-      const put = await b.api('PUT', API, CONDITIONS, late)
-      const got = await b.api('GET', API, CONDITIONS)
+      // 앱과 같은 머리글(이 탭이 아는 세대)을 실어 보낸다: 늦은 쿠키를 받은 낡은 탭의 실제 요청과 같다.
+      const headers = await b.appHeaders()
+      const put = await b.api('PUT', API, CONDITIONS, late, headers)
+      const got = await b.api('GET', API, CONDITIONS, undefined, headers)
       return { a, b, put, got }
     } finally {
       proxy.stripRevoke = false
     }
   }
-  await check('real', 'C2 4차 대조군: 시작 무효화를 서버에 전하지 않으면(수정 전 동작) 늦은 쿠키로 종료 전 초안이 저장·조회된다', async (open) => {
+  // 대조군: 시작 무효화(C2 4차)만 뺀다. 8d23345의 초기화 세대 확인이 두 번째 방어로 남아 있으므로, 이제는 늦은 쿠키로도 저장·조회되지 않아야 한다.
+  await check('real', 'C2 4차 대조군: 시작 무효화를 서버에 전하지 않아도 초기화 세대 확인이 늦은 쿠키의 종료 전 초안 저장·조회를 막는다', async (open) => {
     const { put, got } = await lateStartAfterEnd(open, { strip: true })
-    assert.equal(put.status, 204, '수정 전 재현: 종료 전 초안 PUT 성공')
-    assert.ok(got.body.includes('합성종료전초안역'), '수정 전 재현: GET이 종료 전 초안을 돌려줌')
+    assert.equal(put.status, 401, '세대 확인이 종료 전 초안 PUT을 막음')
+    assert.ok(!got.body.includes('합성종료전초안역'), 'GET이 종료 전 초안을 돌려주지 않음')
   })
   await check('real', 'C2 4차 Web Locks 없이 종료 전에 시작한 세션 시작의 늦은 쿠키로 종료 전 초안을 저장·복원할 수 없고, 종료 뒤 새 세션은 정상이다', async (open) => {
     const revokes = proxy.revokes.length
@@ -922,7 +945,7 @@ async function realChecks() {
     await a.save()
     const [{ name, value }] = await a.cookies()
     const bad = { ...BODY, budget: { ...BODY.budget, 'nested-010-1234-5678': 1 }, 'top-900101-1234567': 'x' }
-    const r = await a.api('PUT', API, CONDITIONS, bad)
+    const r = await a.api('PUT', API, CONDITIONS, bad, await a.appHeaders()) // 앱과 같은 세대·세션 머리글(없으면 본문을 읽기 전에 401)
     assert.equal(r.status, 400)
     assert.deepEqual(JSON.parse(r.body), { code: 'INVALID_INPUT', message: '입력한 내용을 확인해 주세요.', retryable: false })
     await until(() => backend.text.includes('extra_forbidden:body.budget.?'), 'DEBUG 로그')
@@ -1063,16 +1086,18 @@ async function expiryChecks() {
   browser.listeners.delete(b4.listener)
   await closeContext(b4Context)
 
-  await check('expiry', '실제 401 SESSION_EXPIRED가 상담 입력 초안을 지운다', async (open) => {
+  // 8d23345: 첫 세션 확인 전에는 입력이 잠긴다. 만료(401)는 화면을 열 때의 첫 확인에서 알게 되고, 지운 뒤 새 세대를 받아 다시 입력할 수 있다.
+  await check('expiry', '실제 401 SESSION_EXPIRED: 확인 전 입력 잠금, 만료 안내 뒤 새 입력 가능', async (open) => {
     const tab = await open()
     const get = proxyShort.hold('GET', CONDITIONS, 'response')
     await tab.go(`${SHORT}/chat`)
     assert.equal(await get.arrived, 401)
-    await tab.type('textarea', '합성 상담 초안')
+    await until(() => tab.eval('document.querySelector("textarea")?.matches(":disabled") === true'), '확인 전 입력 잠김')
     get.release()
-    await until(async () => (await tab.value('textarea')) === '', '상담 초안 삭제', 5000)
-    assert.ok((await tab.text()).includes('세션이 만료되어'))
-    assert.equal((await tab.state()).notice, 'session-expired')
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리', 5000) // 지울 초안이 없어 화면 문구 대신 상태로 확인
+    await tab.type('textarea', '합성 만료 뒤 새 초안')
+    await sleep(300)
+    assert.equal(await tab.value('textarea'), '합성 만료 뒤 새 초안', '만료 처리 뒤의 새 입력은 남는다')
   }, contexts[0])
   await check('expiry', 'B2 늦은 GET 401 응답이 다른 탭의 새 세션 쿠키·조건을 지우지 않는다', async (open) => {
     const tab = await open()
@@ -1081,6 +1106,8 @@ async function expiryChecks() {
     await tab.go(`${SHORT}/chat`)
     assert.equal(await get.arrived, 401)
     const c = await open(`${SHORT}/`)
+    // 실제 화면처럼 첫 세션 확인으로 입력이 열린 뒤에 저장한다(8d23345: 확인 전 입력 잠금).
+    await until(async () => !['none', undefined, null].includes(await c.lib('session', '(m) => m.currentGeneration()')), '입력 열림')
     await c.save()
     assert.equal(await c.serverWork(API_SHORT), DRAFT.workLocation)
     get.release()
@@ -1104,26 +1131,29 @@ async function expiryChecks() {
     assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
     assert.ok((await tab.cookies()).every((k) => before.includes(k.value)) && (await tab.cookies()).length > 0)
   }, contexts[6])
-  await check('expiry', 'B2·B4 같은 탭에서 새로 저장한 뒤 도착한 이전 401이 새 세션·쿠키·화면을 지우지 않는다', async (open) => {
-    const tab = await open(`${SHORT}/`)
+  // 8d23345: 첫 확인(401) 응답을 받기 전에는 같은 탭도 새 세션을 시작·저장하지 못한다(초기화 전 세대). 그래서 '새 저장 뒤의 늦은 401'은
+  // 생기지 않는다. 대신 확인이 멈춘 동안의 저장 시도는 서버에 아무것도 남기지 않고, 만료 처리 뒤의 새 저장은 늦은 응답에 지워지지 않음을 본다.
+  await check('expiry', 'B2·B4 첫 확인이 멈춘 동안의 저장은 막히고, 만료 처리 뒤 새 저장은 그대로 남는다', async (open) => {
     const get = proxyShort.hold('GET', CONDITIONS, 'response')
-    await tab.lib('client', `(m) => { m.apiGet('${CONDITIONS}', { timeoutMs: 60000 }).then((v) => { window.__late = JSON.stringify(v) }, (e) => { window.__late = e.code }) }`, 'api')
+    const tab = await open(`${SHORT}/`)
     assert.equal(await get.arrived, 401)
+    await tab.startSave()
+    await until(async () => (await tab.state()).saving === false, '막힌 저장 정리')
+    assert.notEqual((await tab.state()).saved, DRAFT.workLocation, '확인 전 저장은 반영되지 않음')
+    get.release() // 저장이 진행 중이던 첫 확인(복원)을 취소했을 수 있다(기존 동작). 만료는 저장의 401로도 알게 된다.
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
+    await until(async () => !['none', undefined, null].includes(await tab.lib('session', '(m) => m.currentGeneration()')), '새 세대 확인')
     await tab.save()
-    get.release()
-    assert.equal((await get.done).canceled, false)
-    await until(async () => (await tab.eval('window.__late ?? null')) === 'ABORTED', '늦은 응답 무시')
+    await sleep(500) // 늦은 알림·응답이 화면을 지우는지 볼 시간
     assert.equal((await tab.state()).saved, DRAFT.workLocation)
     assert.equal(await tab.serverWork(API_SHORT), DRAFT.workLocation)
   }, contexts[2])
   await check('expiry', 'B3 만료 뒤 홈에서 보낸 새 질문이 실제 API 모드에서 사라지지 않는다(상담 API는 미구현)', async (open) => {
     const tab = await open(`${SHORT}/`)
-    await tab.type('textarea', '합성 새 질문입니다')
-    const get = proxyShort.hold('GET', CONDITIONS, 'response')
-    await tab.press('Enter')
-    assert.equal(await get.arrived, 401)
-    get.release()
+    // 8d23345: 홈도 입력 전에 세션을 확인하므로 만료는 화면을 열 때 알게 된다. 만료 처리 뒤 새로 보낸 질문은 사라지지 않아야 한다.
     await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
+    await tab.type('textarea', '합성 새 질문입니다')
+    await tab.press('Enter')
     await until(async () => (await tab.turns())[0]?.status === 'error', '미구현 안내')
     assert.deepEqual((await tab.turns()).map((t) => t.query), ['합성 새 질문입니다'])
     const text = await tab.text()
@@ -1132,9 +1162,9 @@ async function expiryChecks() {
   }, contexts[3])
   await check('expiry', 'B3 혼합 모드에서 새 질문이 Mock 답변까지 정상 처리된다', async (open) => {
     const tab = await open(`${MIXED_SHORT}/`)
+    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리') // 첫 세션 확인에서 만료(8d23345)
     await tab.type('textarea', '합성 새 질문입니다')
     await tab.press('Enter')
-    await until(async () => (await tab.state()).notice === 'session-expired', '만료 처리')
     await until(async () => (await tab.turns())[0]?.status === 'done', 'Mock 답변')
     assert.deepEqual((await tab.turns()).map((t) => t.query), ['합성 새 질문입니다'])
     // 이어지는 질문도 정상 처리되고, 새 세션 저장도 된다.

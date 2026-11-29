@@ -1438,3 +1438,44 @@ describe('C6(3차): 서버 세션 저장소가 가득 차 새 세션을 거부�
     assert.ok(!messages.some((m) => m?.type === 'ended' || m?.type === 'ending'), '다른 탭에 종료를 알리지 않는다')
   })
 })
+
+// 2026-11-29 Chrome E2E 결함 수정: 다른 탭이 종료한 뒤·서버가 세대를 초기화한 뒤에도 새 입력을 저장할 수 있게 새 세대를 받는다.
+// 받은 탭은 종료 전 데이터를 먼저 지운 뒤에만 새 세대를 쓴다(서버의 세대 확인은 그대로).
+describe('초기화 뒤 세대 회복(E2E 결함 수정)', () => {
+  test('다른 탭의 종료 알림에 실린 새 세대는 이 탭의 종료 전 데이터를 지운 뒤에 쓰고, 형식이 다른 값은 쓰지 않는다', async () => {
+    const a = await openTab()
+    await saveIn(a)
+    a.chat.setChatDraft('종료 전 초안')
+    const next = 'a1'.repeat(16)
+    deliver(channels[0], { type: 'ended', sessions: [backend.cookie], generation: next })
+    await settle()
+    assert.ok(isEmptyTab(a))
+    assert.equal(a.chat.getChatState().draft, '')
+    assert.equal(a.session.currentGeneration(), next)
+    deliver(channels[0], { type: 'ended', sessions: [], generation: 'not-a-generation' })
+    await settle()
+    assert.equal(a.session.currentGeneration(), next)
+  })
+
+  test('서버가 이 탭의 세대를 초기화하면(reset) 데이터를 지우고 새 세대 확인을 한 번만 한다', async () => {
+    const a = await openTab()
+    await saveIn(a)
+    let checks = 0
+    let finish
+    a.session.registerGenerationCheck(() => { checks += 1; return new Promise((done) => { finish = done }) })
+    const mark = a.session.sessionMark()
+    a.session.noteGeneration(mark, '', true)
+    a.session.noteGeneration(a.session.sessionMark(), '', true) // 확인 중에 또 와도 한 번만
+    await settle()
+    assert.ok(isEmptyTab(a))
+    assert.equal(a.session.currentGeneration(), 'none')
+    assert.equal(checks, 1)
+    let settled = false
+    void a.session.generationSettled().then(() => { settled = true })
+    await settle()
+    assert.equal(settled, false, '세션 시작은 확인이 끝날 때까지 기다린다')
+    finish()
+    await settle()
+    assert.equal(settled, true)
+  })
+})
