@@ -4,7 +4,10 @@
   "rag_30": "56f3c2db7c4d682a1d43dea3f5a76869ffd3ea61f213847235c046cfc7b4714f",
   "intent_40": "d588f186c45fd222788d388fad7fb18cddfd48e7892c02f0c076e59eb99bcddc",
   "masking_10": "258f78424b4323c2de298295700e49768f38a3ff42bffafe00c9987d09971dae",
-  "notice_15": "f50f75f813a510d84009e625d9f8b6aca7331776fbb22efe375a02a3b6066827"
+  "notice_15": "f50f75f813a510d84009e625d9f8b6aca7331776fbb22efe375a02a3b6066827",
+  "waste_6": "fea0c9f10591cf8875e1fab0c0bf75c24793f69242fb26e5863c9ee714423a4c",
+  "notice_holdout_5": "bac7845c1c6d9901d93a9d45a114af661e3c2ae4db7243aba96da24530c33078"
  },
- "notice_15_note": "2026-11-29 신규(AI-REQ-04 합성 안내문 15장). 팀 검토 전 초안. 기존 세 세트의 해시는 바꾸지 않았다."
+ "notice_15_note": "2026-11-29 신규(AI-REQ-04 합성 안내문 15장). 팀 검토 전 초안. 기존 세 세트의 해시는 바꾸지 않았다.",
+ "v1_note_2026_11_29": "waste_6·notice_holdout_5 신규(실제 VLM 평가 전 고정). 기존 세트 해시는 바꾸지 않았다."
 }

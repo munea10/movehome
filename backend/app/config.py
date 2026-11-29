@@ -58,7 +58,10 @@ class Settings(BaseSettings):
     ocr_local_min_confidence: float = Field(0.7, ge=0.3, le=1)  # 로컬 결과: 이보다 낮은 줄은 결과에 쓰지 않는다
     # 사진 외부(VLM) 전송 승인. 로컬 OCR은 얼굴·서명·이름·주소를 찾지 못하므로 팀 제작 합성 이미지만 쓰는 검증 환경에서 B가 켠다.
     image_external_approved: bool = False
+    # 외부 전송을 허용할 사진의 SHA-256 목록 파일(평가용 합성 이미지만, 한 줄에 하나). 없거나 비면 외부로 보내지 않는다.
+    image_external_allowlist: str | None = None
     ai_vision_response_format: Literal["json_schema", "json_object"] = "json_schema"
+    ai_text_response_format: Literal["json_schema", "json_object"] = "json_schema"
 
     # 관리자(NFR-007, FR-018). 기본 비활성. 켜도 CLI(create-admin)로 만든 활성 계정이 없으면 비활성으로 본다. 기본 계정·비밀번호 없음.
     admin_enabled: bool = False

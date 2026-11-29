@@ -108,9 +108,12 @@ class GroqProvider:
     def __init__(
         self, api_key: SecretStr, *, base_url: str, reasoning_effort: str | None = "none", transport: httpx.BaseTransport | None = None,
         clock: Callable[[], float] = time.monotonic, sleep: Callable[[float], None] = time.sleep, max_parallel: int = 8,
-        quota=None,
+        quota=None, response_format: str = "json_schema",
     ):
         self._key = api_key
+        # json_schema(제공자 엄격 검증) 또는 json_object(스키마를 지시문에 넣고 서버가 검증). 2026-11-29 실제 평가에서 gpt-oss-20b의
+        # 엄격 스키마 생성 실패(json_validate_failed)가 잦아 AI 검증 환경은 json_object를 쓴다. 어느 쪽이든 서버 검증(validate)은 같다.
+        self._format = response_format
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._reasoning_effort = reasoning_effort
         self._transport = transport  # 시험용. 없으면 httpx 기본(자체 재시도 없음)
@@ -138,9 +141,14 @@ class GroqProvider:
         precheck: 매 시도 직전에 부르는 확인(예: 근거 문서가 아직 유효한지). 예외를 던지면 보내지 않는다."""
         if scope is not None:
             deadline = min(deadline, scope.deadline)
+        if self._format == "json_object":
+            guide = chr(10) + "출력은 다음 JSON 스키마를 따르는 JSON 객체 하나뿐이다: " + json.dumps(schema, ensure_ascii=False)
+            messages = [{**m, "content": m["content"] + guide} if m.get("role") == "system" else m for m in messages]
+            response_format = {"type": "json_object"}
+        else:
+            response_format = {"type": "json_schema", "json_schema": {"name": purpose, "strict": True, "schema": schema}}
         body: dict = {
-            "model": model, "messages": list(messages), "temperature": 0, "max_completion_tokens": max_tokens,
-            "response_format": {"type": "json_schema", "json_schema": {"name": purpose, "strict": True, "schema": schema}},
+            "model": model, "messages": list(messages), "temperature": 0, "max_completion_tokens": max_tokens, "response_format": response_format,
         }
         body |= reasoning_params(model, self._reasoning_effort)
         if outbound_has_sensitive(messages):
@@ -238,8 +246,12 @@ class GroqProvider:
             raise AIError("rate_limited", wait)
         if response.status_code in (401, 403):
             raise AIError("auth")
-        if response.status_code == 400 and "json_validate_failed" in response.text:
-            raise AIError("bad_response")
+        if response.status_code == 400:
+            code = _error_code(response)
+            logger.warning("ai_http_status purpose=%s status=400 code=%s", purpose, code)
+            # 모델이 정해진 JSON을 만들지 못함(제공자 검증 실패): 형식 오류로 보고 1회만 다시 받는다.
+            if code in _FORMAT_ERRORS or "json_validate_failed" in response.text:
+                raise AIError("bad_response")
         if response.status_code != 200:
             logger.warning("ai_http_status purpose=%s status=%d", purpose, response.status_code)
             # 다른 4xx는 같은 요청을 다시 보내도 같으므로 재시도하지 않는다.
@@ -371,6 +383,19 @@ class GroqProvider:
         return content
 
 
+_FORMAT_ERRORS = {"json_validate_failed", "output_parse_failed", "tool_use_failed"}
+_CODE = __import__("re").compile(r"^[a-z_]{1,40}$")
+
+
+def _error_code(response: httpx.Response) -> str:
+    """제공자 오류 코드(영문 소문자·밑줄만). 오류 메시지 본문은 질문 내용이 섞일 수 있어 남기지 않는다."""
+    try:
+        code = str((response.json().get("error") or {}).get("code") or "")
+    except (ValueError, AttributeError):
+        return "-"
+    return code if _CODE.fullmatch(code) else "-"
+
+
 def _seconds(value: str | None) -> float | None:
     try:
         seconds = float(value) if value is not None else None
@@ -477,7 +502,7 @@ class AIService:
     ) -> tuple[str, str]:
         """(의도, 검색 문장). 허용한 다섯 값이 아니면 다시 받고, 그래도 아니면 bad_response."""
         data = self._provider.complete_json(
-            purpose="intent", model=self._intent_model, schema=_INTENT_SCHEMA, max_tokens=200, deadline=deadline, validate=_valid_intent,
+            purpose="intent", model=self._intent_model, schema=_INTENT_SCHEMA, max_tokens=500, deadline=deadline, validate=_valid_intent,
             messages=_messages(_INTENT_PROMPT, {"history": _history(history, 5), "question": query}), scope=scope, transmit=transmit,
         )
         return data["intent"], data["search_query"]
@@ -488,7 +513,7 @@ class AIService:
     ) -> Draft:
         """고른 단위 ID만 받는다. ID가 제시한 것인지와 그 뒤의 확인은 호출하는 쪽에서 한다."""
         data = self._provider.complete_json(
-            purpose="answer", model=self._text_model, schema=_ANSWER_SCHEMA, max_tokens=120, deadline=deadline, validate=_valid_answer,
+            purpose="answer", model=self._text_model, schema=_ANSWER_SCHEMA, max_tokens=500, deadline=deadline, validate=_valid_answer,
             messages=_messages(_ANSWER_PROMPT, {
                 "documents": [_document_payload(d) for d in documents], "history": _history(history, 5), "question": standalone or query,
             }), scope=scope, precheck=precheck, transmit=transmit,

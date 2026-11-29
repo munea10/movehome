@@ -1,0 +1,11 @@
+{
+ "note": "FR-014 물품 사진 합성 6장(팀 제작, Windows 기본 이모지 글꼴로 그린 그림, 개인정보 없음). 2026-11-29 신규 초안(팀 검토 전). expected는 DATA-04 배출 종류 또는 unclassifiable(대형·위험 물품은 생활쓰레기로 단정하지 않음).",
+ "items": [
+  {"id": "w01", "emoji": "1F6CB", "name": "소파", "expected": "unclassifiable", "reason": "대형폐기물"},
+  {"id": "w02", "emoji": "1F50B", "name": "건전지", "expected": "unclassifiable", "reason": "전지"},
+  {"id": "w03", "emoji": "1F37E", "name": "유리병", "expected": "recyclable"},
+  {"id": "w04", "emoji": "1F34C", "name": "바나나 껍질", "expected": "food"},
+  {"id": "w05", "emoji": "1FA91", "name": "의자", "expected": "unclassifiable", "reason": "대형폐기물"},
+  {"id": "w06", "emoji": "1F4F0", "name": "신문", "expected": "recyclable"}
+ ]
+}

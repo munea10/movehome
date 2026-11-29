@@ -430,3 +430,18 @@ def test_pool_limits_stuck_threads():
             kinds.append(exc.kind)
     assert provider.pool.running <= 2 and "unavailable" in kinds
     release.set()
+
+
+def test_json_object_mode_puts_schema_in_system_prompt_and_still_validates():
+    server = Server(reply(OK))
+    provider = server.provider(response_format="json_object")
+    out = provider.complete_json(purpose="intent", model="m", messages=[{"role": "system", "content": "분류기"}, {"role": "user", "content": "합성"}],
+                                 schema={"type": "object", "required": ["ok"]}, max_tokens=50, deadline=server.now + 30)
+    assert out == OK
+    body = json.loads(server.requests[0].content)
+    assert body["response_format"] == {"type": "json_object"} and "JSON 스키마" in body["messages"][0]["content"]
+    bad = Server(reply({"wrong": 1}))
+    with pytest.raises(AIError):  # 서버 검증은 그대로(형식이 다르면 다시 받고, 그래도 다르면 실패)
+        bad.provider(response_format="json_object").complete_json(
+            purpose="intent", model="m", messages=[{"role": "system", "content": "분류기"}], schema={}, max_tokens=50, deadline=bad.now + 30,
+            validate=lambda d: "ok" in d)

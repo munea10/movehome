@@ -246,11 +246,16 @@ def test_real_local_notice_through_api():
 def test_external_path_sends_only_the_redacted_copy():
     vlm = SyntheticVLM({"imageType": "notice", "readable": True, "waste": None, "notice": {
         "title": "가정통신문: 현장체험학습 안내", "keyPoints": [], "deadline": "2026년 12월 5일(금)까지", "items": ["도시락"]}})
-    redactor = OcrRedactor(REAL, approved=True, min_confidence=0.8)
-    app = create_app(make_settings(image_analysis_enabled=True, image_external_approved=True), image_provider=vlm, image_redactor=redactor,
-                     local_ocr=REAL)
+    from app.vision import image_digest
+    allowed = frozenset({image_digest(validated(png_bytes()))})
+    redactor = OcrRedactor(REAL, approved=True, min_confidence=0.8, allowlist=allowed)
+    app = create_app(make_settings(image_analysis_enabled=True, image_local_ocr_enabled=True, image_external_approved=True),
+                     image_provider=vlm, image_redactor=redactor, local_ocr=REAL)
     with SessionTestClient(app) as c:
+        other = send(c, render({**NOTICE_ITEM, "lines": NOTICE_ITEM["lines"][:3] + ["합성 다른 사진"]}))
         r = send(c, png_bytes())
+    # 허용 목록에 없는 사진(일반 사용자 사진과 같음)은 승인 상태에서도 외부로 보내지 않고 로컬로만 읽는다.
+    assert other.status_code == 200 and other.json()["analysisMode"] == "local"
     assert r.status_code == 200 and r.json()["analysisMode"] == "vlm"
     [(payload, image)] = vlm.calls
     assert isinstance(image, OutboundImage) and image.format == "jpeg" and image.redacted_regions >= 3
@@ -302,5 +307,11 @@ def test_create_app_builds_real_vision_provider_only_with_approval():
     assert plain.state.image.blocked_reason() == "no_local_redaction"
     approved = create_app(make_settings(groq_api_key="synthetic-not-a-key", image_analysis_enabled=True, image_external_approved=True,
                                         ocr_model_dir=OCR_DIR))
+    assert approved.state.image.blocked_reason() == "no_local_redaction"  # 허용 목록이 없으면 승인 표시만으로 외부 전송 불가
+    import tempfile
+    with tempfile.NamedTemporaryFile("w", suffix=".txt", delete=False, encoding="utf-8") as f:
+        f.write("0" * 64 + chr(10))
+    listed = create_app(make_settings(groq_api_key="synthetic-not-a-key", image_analysis_enabled=True, image_external_approved=True,
+                                      ocr_model_dir=OCR_DIR, image_external_allowlist=f.name))
     expected = "retention_unconfirmed" if REAL.available else "no_local_redaction"
-    assert approved.state.image.blocked_reason() == expected  # ZDR 확인 전에는 보내지 않는다
+    assert listed.state.image.blocked_reason() == expected  # ZDR 확인 전에는 보내지 않는다

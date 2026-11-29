@@ -71,7 +71,23 @@ def test_each_provider_is_enabled_separately(av, tmp_path):
     lines = av.readiness(s, approvals)
     assert "Groq 텍스트(분류·인용 선택): 켜짐" in lines[0] and "Groq 사진(VLM): 꺼짐" in lines[1]
     vision = text_only | {"APPROVE_GROQ_VISION": "yes", "IMAGE_EXTERNAL_APPROVED": "true"}
-    assert problems(av, tmp_path, **vision) == []
+    assert "허용 목록" in "; ".join(problems(av, tmp_path, **vision))  # 승인 표시만으로는 사진을 보내지 않는다
+
+
+def test_vision_needs_a_non_empty_allowlist_inside_the_verify_folder(av, tmp_path, monkeypatch):
+    root = tmp_path / "ai-verify"
+    root.mkdir()
+    monkeypatch.setattr(av, "LOCAL_ROOT", root.resolve())
+    listed = root / "image_allowlist.txt"
+    base = {"GROQ_API_KEY": GROQ_KEY, "APPROVE_GROQ_TEXT": "yes", "APPROVE_GROQ_VISION": "yes", "AI_ZERO_RETENTION_CONFIRMED": "true",
+            "IMAGE_EXTERNAL_APPROVED": "true", "IMAGE_EXTERNAL_ALLOWLIST": str(listed), "CHROMA_PERSIST_DIR": str(root / "chroma")}
+    listed.write_text("", encoding="utf-8")
+    assert "비어 있음" in "; ".join(problems(av, tmp_path, **base))
+    listed.write_text("a" * 64 + chr(10), encoding="utf-8")
+    assert problems(av, tmp_path, **base) == []
+    outside = tmp_path / "list.txt"
+    outside.write_text("a" * 64 + chr(10), encoding="utf-8")
+    assert "허용 목록" in "; ".join(problems(av, tmp_path, **(base | {"IMAGE_EXTERNAL_ALLOWLIST": str(outside)})))
 
 
 def test_environment_overrides_and_production_are_refused(av, tmp_path):

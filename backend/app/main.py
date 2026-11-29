@@ -175,7 +175,7 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     if provider is None and settings.ai_enabled:
         from .quota import DailyCallQuota
         provider = GroqProvider(settings.groq_api_key, base_url=settings.ai_base_url, reasoning_effort=settings.ai_reasoning_effort,
-                                quota=DailyCallQuota(db, "groq", settings.groq_daily_call_limit))
+                                quota=DailyCallQuota(db, "groq", settings.groq_daily_call_limit), response_format=settings.ai_text_response_format)
     if settings.groq_api_key is not None and not settings.ai_enabled:
         logger.warning("ai_disabled reason=zero_retention_not_confirmed")
     app.state.ai_provider = provider
@@ -203,7 +203,9 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     # 로컬 OCR(app/ocr.py): 모델 파일이 있고 IMAGE_LOCAL_OCR_ENABLED=true일 때 외부 전송 없이 분석한다.
     ocr = local_ocr if local_ocr is not None else LocalOcr(settings.ocr_model_dir)
     if image_redactor is None:
-        image_redactor = OcrRedactor(ocr, approved=settings.image_external_approved, min_confidence=settings.ocr_min_confidence)
+        from .vision import load_allowlist
+        image_redactor = OcrRedactor(ocr, approved=settings.image_external_approved, min_confidence=settings.ocr_min_confidence,
+                                     allowlist=load_allowlist(settings.image_external_allowlist))
     if image_provider is None and isinstance(provider, GroqProvider) and settings.image_external_approved:
         from .vision_provider import GroqVisionProvider
         image_provider = GroqVisionProvider(provider, model=settings.ai_vision_model, reasoning_effort=settings.ai_vision_reasoning_effort,

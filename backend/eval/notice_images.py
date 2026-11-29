@@ -12,8 +12,8 @@ def font_path() -> str | None:
     return next((f for f in FONTS if Path(f).is_file()), None)
 
 
-def load() -> list[dict]:
-    return json.loads((ROOT / "eval" / "notice_15.json").read_text(encoding="utf-8"))["items"]
+def load(name: str = "notice_15") -> list[dict]:
+    return json.loads((ROOT / "eval" / f"{name}.json").read_text(encoding="utf-8"))["items"]
 
 
 def render(item: dict) -> bytes:

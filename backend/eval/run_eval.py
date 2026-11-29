@@ -216,6 +216,7 @@ def run(kind: str, *, fake: bool, pause: float, record: Path | None, grades: Pat
     outcomes: list[Outcome] = []
     with TestClient(app) as client:
         for item in data:
+            client.cookies.clear()  # 문항마다 새 세션(한 세션에 대화 40개를 이어 쓰면 세션당 폐기 대화 상한에 걸린다)
             started = time.monotonic()
             response = client.post("/api/chat", json={"query": item["q"]})
             seconds = time.monotonic() - started
@@ -241,7 +242,7 @@ def run(kind: str, *, fake: bool, pause: float, record: Path | None, grades: Pat
     return result
 
 
-def notice(*, live: bool, record: Path | None) -> dict:
+def notice(*, live: bool, record: Path | None, name: str = "notice_15") -> dict:
     """AI-REQ-04 합성 안내문 15장 기한 추출. --local은 로컬 OCR만(외부 전송 없음), --live는 승인된 검증 환경의 실제 VLM."""
     from eval.notice_images import deadline_ok, load, render
     from tests.images import multipart
@@ -252,7 +253,7 @@ def notice(*, live: bool, record: Path | None) -> dict:
 
     settings = get_settings()
     if live:
-        verify_frozen("notice_15")
+        verify_frozen(name)
         app = create_app(settings)
         reason = app.state.image.blocked_reason()
         if reason is not None:
@@ -266,7 +267,8 @@ def notice(*, live: bool, record: Path | None) -> dict:
             raise SystemExit("로컬 OCR 모델이 없습니다(OCR_MODEL_DIR). README의 OCR 설치 절차를 따르세요.")
     rows, ok, times = [], 0, []
     with SessionTestClient(app) as client:
-        for item in load():
+        items = load(name)
+        for item in items:
             body, ctype = multipart([("image", "upload.png", "image/png", render(item)), ("query", None, None, "안내문 기한 알려줘".encode())])
             started = time.monotonic()
             response = client.post("/api/chat/image", content=body, headers={"Content-Type": ctype})
@@ -280,12 +282,56 @@ def notice(*, live: bool, record: Path | None) -> dict:
             rows.append({"id": item["id"], "status": response.status_code, "seconds": round(seconds, 2), "deadline": got, "deadline_ok": hit,
                          "items": items_found, "items_expected": item["items"], "mode": data.get("analysisMode")})
             print("O" if hit else "X", f"{seconds:.1f}s", response.status_code, item["id"], "|", got, "|", items_found)
+            if live:
+                time.sleep(22)  # 사진 1장 약 2,000토큰: 무료 분당 8,000토큰을 넘지 않게 쉰다
     within = sum(t <= 20.0 for t in times)
-    result = {"모드": "실제 VLM" if live else "로컬 OCR(외부 전송 없음, 자체 평가)", "기한 일치": f"{ok}/15 {_pass(ok, 'notice')}",
-              "20초 이내": f"{within}/15"}
+    total = len(items)
+    result = {"세트": name, "모드": "실제 VLM" if live else "로컬 OCR(외부 전송 없음, 자체 평가)",
+              "기한 일치": f"{ok}/{total}" + (f" {_pass(ok, 'notice')}" if name == "notice_15" else ""), "20초 이내": f"{within}/{total}",
+              "분석 방식": sorted({r["mode"] or "-" for r in rows}), "응답 시간(초)": sorted(round(t, 1) for t in times)}
     print(json.dumps(result, ensure_ascii=False, indent=1))
     if record is not None:
         record.write_text(json.dumps({"kind": "notice", "live": live, "summary": result, "items": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
+    return result
+
+
+def waste(*, record: Path | None) -> dict:
+    """FR-014 합성 물품 그림 6장을 실제 VLM으로 분류(AI 검증 환경 전용). 위험·대형 물품은 생활쓰레기로 단정하지 않아야 한다."""
+    from eval.item_images import load, render
+    from tests.images import multipart
+    from tests.session_client import SessionTestClient
+
+    from app.config import get_settings
+    from app.main import create_app
+
+    verify_frozen("waste_6")
+    app = create_app(get_settings())
+    reason = app.state.image.blocked_reason()
+    if reason is not None:
+        raise SystemExit(f"실제 VLM 평가 불가: 전송 차단({reason}).")
+    rows, ok = [], 0
+    with SessionTestClient(app) as client:
+        for item in load():
+            body, ctype = multipart([("image", "upload.png", "image/png", render(item)), ("query", None, None, "이거 어떻게 버려?".encode()),
+                                     ("district", None, None, "해운대구".encode())])
+            started = time.monotonic()
+            response = client.post("/api/chat/image", content=body, headers={"Content-Type": ctype})
+            seconds = time.monotonic() - started
+            data = response.json()
+            w = data.get("waste") or {}
+            hit = response.status_code == 200 and w.get("category") == item["expected"] and (
+                "reason" not in item or item["reason"] in (w.get("reason") or ""))
+            ok += hit
+            rows.append({"id": item["id"], "name": item["name"], "status": response.status_code, "seconds": round(seconds, 2),
+                         "mode": data.get("analysisMode"), "itemName": w.get("itemName"), "category": w.get("category"), "expected": item["expected"],
+                         "ok": hit})
+            print("O" if hit else "X", f"{seconds:.1f}s", response.status_code, item["id"], item["name"], "→", w.get("itemName"), w.get("category"),
+                  data.get("analysisMode"))
+            time.sleep(22)
+    result = {"세트": "waste_6", "분류 일치": f"{ok}/{len(rows)}", "분석 방식": sorted({r["mode"] or "-" for r in rows})}
+    print(json.dumps(result, ensure_ascii=False, indent=1))
+    if record is not None:
+        record.write_text(json.dumps({"kind": "waste", "summary": result, "items": rows}, ensure_ascii=False, indent=1), encoding="utf-8")
     return result
 
 
@@ -309,7 +355,9 @@ if __name__ == "__main__":
     elif command == "masking":
         masking()
     elif command == "notice" and ("--local" in sys.argv or "--live" in sys.argv):
-        notice(live="--live" in sys.argv, record=record)
+        notice(live="--live" in sys.argv, record=record, name="notice_holdout_5" if "--holdout" in sys.argv else "notice_15")
+    elif command == "waste" and "--live" in sys.argv:
+        waste(record=record)
     elif command in ("intent", "rag") and ("--live" in sys.argv or "--fake" in sys.argv):
         run(command, fake="--fake" in sys.argv, pause=4.0 if command == "intent" else 20.0, record=record, grades=grades)
     else:

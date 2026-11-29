@@ -58,6 +58,7 @@ GROQ_DAILY_CALL_LIMIT=100
 IMAGE_ANALYSIS_ENABLED=true
 IMAGE_LOCAL_OCR_ENABLED=true
 IMAGE_EXTERNAL_APPROVED=false
+IMAGE_EXTERNAL_ALLOWLIST=.local/ai-verify/image_allowlist.txt
 KAKAO_LOCAL_ENABLED=false
 KAKAO_REST_API_KEY=
 KAKAO_DAILY_CALL_LIMIT=200
@@ -155,6 +156,13 @@ def problems_of(s, approvals: dict[str, bool], *, ignored: bool = True) -> list[
             out.append(f"GROQ_DAILY_CALL_LIMIT은 {MAX_GROQ_DAILY} 이하")
     if s.image_external_approved and not (approvals["APPROVE_GROQ_VISION"] and groq):
         out.append("IMAGE_EXTERNAL_APPROVED에는 APPROVE_GROQ_VISION=yes와 Groq 키가 함께 필요")
+    if s.image_external_approved:
+        from app.vision import load_allowlist
+        target = (BACKEND / (s.image_external_allowlist or "")).resolve()
+        if not s.image_external_allowlist or (LOCAL_ROOT != target.parent and LOCAL_ROOT not in target.parents):
+            out.append("IMAGE_EXTERNAL_APPROVED에는 backend/.local/ai-verify/ 아래 평가용 이미지 허용 목록(IMAGE_EXTERNAL_ALLOWLIST)이 필요")
+        elif not load_allowlist(str(target)):
+            out.append("이미지 허용 목록이 비어 있음(python scripts/ai_verify.py prepare)")
     if approvals["APPROVE_GROQ_VISION"] and not approvals["APPROVE_GROQ_TEXT"] and groq:
         out.append("사진만 승인한 경우에도 상담 텍스트 호출이 열린다: APPROVE_GROQ_TEXT도 승인 표시가 필요")
     if s.kakao_local_enabled:
@@ -203,6 +211,62 @@ def checked(env_file: Path = ENV_FILE, environ=None):
     return s, approvals
 
 
+def prepare() -> None:
+    """검증 환경 준비(외부 호출 없음): ① 평가용 합성 이미지 허용 목록 ② 이용 가능 문서만 시연 DB에 복사 ③ 로컬 정착·혜택 색인.
+    개발 DB는 읽기만 한다. 시연 DB에는 문서·색인 기록 행만 더한다(기존 실제 데이터는 바꾸지 않음). 기존 ChromaDB 서버는 쓰지 않는다."""
+    os.chdir(BACKEND)
+    s, approvals = load()
+    problems = problems_of(s, approvals, ignored=git_ignored(ENV_FILE))
+    problems = [p for p in problems if "허용 목록" not in p]
+    if problems:
+        raise Abort("준비를 시작하지 않습니다: " + "; ".join(problems))
+    if not s.chroma_persist_dir:
+        raise Abort("CHROMA_PERSIST_DIR가 필요합니다(backend/.local/ai-verify/ 아래).")
+    LOCAL_ROOT.mkdir(parents=True, exist_ok=True)
+    # ① 허용 목록: 팀 제작 합성 이미지(eval 세트)만. 검증·메타데이터 제거 뒤 사본의 해시.
+    from app.image_input import ImageUpload, validate_image
+    from app.vision import image_digest
+    from eval import item_images, notice_images
+    blobs = [notice_images.render(i) for name in ("notice_15", "notice_holdout_5") for i in notice_images.load(name)]
+    blobs += [item_images.render(i) for i in item_images.load()]
+    digests = sorted({image_digest(validate_image(ImageUpload(bytearray(b), "image/png", "png"))) for b in blobs})
+    (LOCAL_ROOT / "image_allowlist.txt").write_text(chr(10).join(digests) + chr(10), encoding="utf-8")
+    print(f"이미지 허용 목록: {len(digests)}장(평가용 합성 이미지)")
+    # ② 이용 가능 문서만 복사(사람 확인 기록 또는 자동 판정 사용 가능). 미승인 문서는 넣지 않는다.
+    import psycopg
+    from psycopg.rows import dict_row
+
+    from app import rights
+    dev_url = demo.env_value(BACKEND / ".env", "DATABASE_URL")
+    with psycopg.connect(dev_url, row_factory=dict_row, connect_timeout=5, options="-c default_transaction_read_only=on") as dev:
+        rows = dev.execute("SELECT * FROM documents WHERE withdrawn_at IS NULL ORDER BY id").fetchall()
+    usable = [r for r in rows if rights.usable(r["id"], r["content_sha256"], url=r["url"], license=r["license"])]
+    cols = ["id", "title", "provider", "url", "district_code", "category", "license", "base_date", "content_sha256", "chunk_count", "source_id",
+            "collected_at", "body", "updated_at"]
+    with demo.demo_conn(url=s.database_url.get_secret_value()) as conn:
+        for r in usable:
+            conn.execute(f"INSERT INTO documents ({', '.join(cols)}) VALUES ({', '.join(['%s'] * len(cols))}) ON CONFLICT (id) DO NOTHING",
+                         [r[c] for c in cols])
+        print(f"정착 문서: 이용 가능 {len(usable)}건 복사(전체 {len(rows)}건 중, 미승인 {len(rows) - len(usable)}건 제외)")
+        # ③ 로컬 색인(이 폴더만). 정착 색인은 이용 가능 문서만으로 만든다(build_index가 다시 걸러 낸다).
+        import chromadb
+        from datetime import datetime
+
+        from app import benefit_rag, rag_index
+        from app.embeddings import E5Embedder
+        client = chromadb.PersistentClient(path=str((BACKEND / s.chroma_persist_dir).resolve()))
+        embedder = E5Embedder(s.embedding_dir)
+        result = rag_index.build_index(conn, client, embedder, now=datetime.now(demo.KST))
+        print(f"정착 색인: {result.collection}, 문서 {result.documents}건, 조각 {result.chunks}개({'재사용' if result.reused else '새로 만듦'})")
+        name, chunks = benefit_rag.build_index(conn, client, embedder, now=datetime.now(demo.KST))
+        print(f"혜택 색인: {name}, 조각 {chunks}개 → .env.ai-verify의 BENEFIT_COLLECTION에 넣는다")
+    lines = ENV_FILE.read_text(encoding="utf-8").splitlines()
+    lines = [f"BENEFIT_COLLECTION={name}" if line.startswith("BENEFIT_COLLECTION=") else line for line in lines]
+    if not any(line.startswith("IMAGE_EXTERNAL_ALLOWLIST=") for line in lines):
+        lines.append("IMAGE_EXTERNAL_ALLOWLIST=.local/ai-verify/image_allowlist.txt")
+    ENV_FILE.write_text(chr(10).join(lines) + chr(10), encoding="utf-8")
+
+
 def init() -> None:
     if ENV_FILE.exists():
         print("backend/.env.ai-verify가 이미 있어 그대로 둡니다.")
@@ -230,7 +294,7 @@ def run_eval(kind: str, synthetic: bool) -> None:
     os.chdir(BACKEND)
     s, approvals = checked()
     if not synthetic:
-        need = "APPROVE_GROQ_VISION" if kind == "notice" else "APPROVE_GROQ_TEXT"
+        need = "APPROVE_GROQ_VISION" if kind in ("notice", "holdout", "waste") else "APPROVE_GROQ_TEXT"
         if not approvals[need] or s.groq_api_key is None or not s.ai_zero_retention_confirmed:
             raise Abort(f"실제 평가에는 {need}=yes·Groq 키·ZDR 확인이 필요합니다(지금은 --synthetic만 가능).")
     import app.config as config
@@ -238,10 +302,14 @@ def run_eval(kind: str, synthetic: bool) -> None:
     config.get_settings = lambda: s  # 평가 도구가 검사한 설정 객체만 쓰게 한다
     sys.path.insert(0, str(BACKEND / "eval"))
     from eval import run_eval as runner
-    if kind == "notice":
-        runner.notice(live=not synthetic, record=None)
+    record = None if synthetic else LOCAL_ROOT / f"eval_{kind}.json"  # 합성 질문·공식 자료 인용만 담긴 채점표(Git 제외 폴더)
+    if kind in ("notice", "holdout"):
+        runner.notice(live=not synthetic, record=record, name="notice_holdout_5" if kind == "holdout" else "notice_15")
+    elif kind == "waste":
+        runner.waste(record=record)
     else:
-        runner.run(kind, fake=synthetic, pause=4.0 if kind == "intent" else 20.0, record=None)
+        # 분당 토큰 한도(무료 8,000)를 넘지 않게 문항 사이를 쉰다.
+        runner.run(kind, fake=synthetic, pause=8.0 if kind == "intent" else 20.0, record=record)
 
 
 def main() -> int:
@@ -249,10 +317,11 @@ def main() -> int:
     sub = parser.add_subparsers(dest="command", required=True)
     sub.add_parser("init")
     sub.add_parser("check")
+    sub.add_parser("prepare")
     serve_p = sub.add_parser("serve")
     serve_p.add_argument("--port", type=int, default=DEFAULT_PORT)
     eval_p = sub.add_parser("eval")
-    eval_p.add_argument("kind", choices=["intent", "rag", "notice"])
+    eval_p.add_argument("kind", choices=["intent", "rag", "notice", "holdout", "waste"])
     eval_p.add_argument("--synthetic", action="store_true", help="외부 호출 없이 평가 도구만 점검(점수 의미 없음)")
     args = parser.parse_args()
     if hasattr(sys.stdout, "reconfigure"):
@@ -260,6 +329,8 @@ def main() -> int:
     try:
         if args.command == "init":
             init()
+        elif args.command == "prepare":
+            prepare()
         elif args.command == "check":
             s, approvals = checked()
             print("검사 통과(값은 표시하지 않음)\n- " + "\n- ".join(readiness(s, approvals)))

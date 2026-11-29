@@ -104,18 +104,42 @@ class NoLocalRedactor:
         raise RedactionUnavailable()
 
 
+def image_digest(image: ValidatedImage) -> str:
+    """검증·메타데이터 제거 뒤 사본의 SHA-256(허용 목록 대조용, 저장·로그하지 않는다)."""
+    import hashlib
+    return hashlib.sha256(bytes(image.sanitized)).hexdigest()
+
+
+def load_allowlist(path: str | None) -> frozenset[str]:
+    if not path:
+        return frozenset()
+    import re
+    from pathlib import Path
+    try:
+        lines = Path(path).read_text(encoding="utf-8").splitlines()
+    except OSError:
+        return frozenset()
+    return frozenset(x.strip().lower() for x in lines if re.fullmatch(r"[0-9a-fA-F]{64}", x.strip()))
+
+
 class OcrRedactor:
     """로컬 OCR(app/ocr.py)로 개인정보 줄을 가린 사본을 만든다. 얼굴·서명·이름·주소는 찾지 못하므로
     B가 IMAGE_EXTERNAL_APPROVED(팀 제작 합성 이미지 검증 환경)를 켰을 때만 신뢰할 수 있다고 본다."""
 
-    def __init__(self, ocr: LocalOcr, *, approved: bool, min_confidence: float):
+    def __init__(self, ocr: LocalOcr, *, approved: bool, min_confidence: float, allowlist: frozenset[str] = frozenset()):
         self._ocr = ocr
-        self._approved = approved
+        # 외부 전송은 허용 목록(평가용 합성 이미지의 SHA-256)에 있는 사진만. 목록이 비어 있으면 승인 표시가 있어도 외부로 보내지 않는다.
+        self._allowlist = allowlist
+        self._approved = approved and bool(allowlist)
         self._min_confidence = min_confidence
 
     @property
     def reliable(self) -> bool:
         return self._approved and self._ocr.available
+
+    def permits(self, image: ValidatedImage) -> bool:
+        """이 사진을 외부로 보내도 되는지(평가용 합성 이미지 허용 목록). 일반 사용자 사진은 목록에 없으므로 로컬 OCR로만 처리한다."""
+        return image_digest(image) in self._allowlist
 
     def redact(self, image: ValidatedImage, deadline: float) -> Redaction:
         try:
@@ -247,6 +271,9 @@ class ImageAnalyzer:
 
     def _analyze(self, image: ValidatedImage, query: str | None, district: str | None, scope: CallScope) -> dict:
         reason = self.blocked_reason()
+        permits = getattr(self._redactor, "permits", None)
+        if reason is None and permits is not None and not permits(image):
+            reason = "not_allowlisted"  # 평가용 합성 이미지가 아닌 사진: 외부로 보내지 않는다
         if reason is not None:
             if reason != "disabled" and self.local_available:
                 logger.info("image_local reason=%s", reason)
