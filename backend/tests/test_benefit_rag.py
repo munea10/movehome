@@ -229,3 +229,48 @@ def test_period_status():
     assert benefit_rag.period_status("상시신청", today)[0] == "open"
     assert benefit_rag.period_status("예산 소진 시까지", today)[0] == "unknown"
     assert benefit_rag.period_status(None, today)[0] == "unknown"
+
+
+def test_everyday_words_match_source_terms_without_loosening_unrelated():
+    """생활 표현(2026-11-29): 원문에 없는 낱말을 정해 둔 원문 낱말로 맞춘다. 관련 없는 혜택은 여전히 근거가 아니다."""
+    assert benefit_rag.on_topic(benefit_rag.topic_words("출산 축하금 있어요?"), "해운대구 출산지원금 지원")
+    assert benefit_rag.on_topic(benefit_rag.topic_words("아기 태어나면 받는 돈"), "둘째아 이후 출산지원금 지원")
+    assert benefit_rag.on_topic(benefit_rag.topic_words("복비 지원"), "부산청년 중개보수 및 이사비 지원")
+    assert benefit_rag.on_topic(benefit_rag.topic_words("임산부 교통비"), "임산부 콜택시 마마콜")
+    assert benefit_rag.topic_words("신혼부부 집 구할 때 지원") == {"신혼부부"}  # '구할'은 주제가 아니다
+    # 생활 표현이 있어도 다른 주제어가 맞지 않으면 근거가 아니다
+    assert not benefit_rag.on_topic(benefit_rag.topic_words("임산부 교통비"), "한부모가족자녀 교통비 지원")
+    assert not benefit_rag.on_topic(benefit_rag.topic_words("반려동물 장례 축하금"), "해운대구 출산지원금 지원")
+    assert benefit_rag.expanded_query("복비 지원") == "복비 지원 중개보수 중개수수료"
+    assert benefit_rag.expanded_query("청년 정장 대여") is None
+
+
+class _Hit:
+    def __init__(self, doc, score, row):
+        from app.vector_store import CITY_WIDE
+        self.document_id, self.score, self.doc_version = doc, score, benefit_rag.row_version(row)
+        self.region, self.source_url = CITY_WIDE, row["url"]
+
+
+def test_below_threshold_only_when_all_topic_words_are_in_title(monkeypatch):
+    """기준(0.86) 미만 점수는 주제어가 모두 제목에 있을 때만, 그것도 TITLE_MARGIN 안에서만 받아들인다(단순 기준 완화 아님)."""
+    base = {"agency": "부산광역시", "level": "city", "district": None, "target": "부산 거주 가정", "content": "", "apply_method": "방문",
+            "apply_period": "상시신청", "contact": None, "base_date": None, "age_groups": [], "household_types": []}
+    rows = {
+        "t": base | {"id": "t", "title": "출산지원금 지원", "summary": "출산 가정 지원", "url": "https://example.org/t"},
+        "c": base | {"id": "c", "title": "산모 건강관리", "summary": "출산 가정 방문", "url": "https://example.org/c"},
+        "f": base | {"id": "f", "title": "출산지원금 추가 지원", "summary": "출산 가정", "url": "https://example.org/f"},
+    }
+    scores = {"t": 0.845, "c": 0.845, "f": 0.82}
+
+    class Store:
+        def search(self, vector, **kw):
+            return [_Hit(d, s, rows[d]) for d, s in scores.items()]
+
+    class Emb:
+        def embed(self, texts):
+            return [[0.0] for _ in texts]
+
+    monkeypatch.setattr(benefit_rag, "current_rows", lambda conn, ids=None: {k: rows[k] for k in (ids or rows)})
+    found = [e.benefit_id for e in benefit_rag.search(None, Store(), Emb(), "출산 축하금", "해운대구", min_score=0.86, allowed=None)]
+    assert found == ["t"]  # 제목 일치(0.845)만, 본문만 맞는 c·여유 밖 f는 아님
