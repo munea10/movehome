@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from pydantic import SecretStr
 
 from app import map_service as ms

@@ -1,6 +1,6 @@
 """동네 추천·비교(FR-007·008·009, COMP-06) 집중 테스트. 행정동·전월세·역·시설은 모두 합성 값이다(실제 운영 응답 아님)."""
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 
 from app import neighborhoods as nb
 from app.main import create_app

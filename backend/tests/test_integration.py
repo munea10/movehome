@@ -10,7 +10,7 @@ from datetime import date, datetime, timezone
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from pydantic import SecretStr
 
 from app import map_service as ms
@@ -351,3 +351,20 @@ def test_groq_uses_db_quota_through_app_factory(db_conn, pg_schema):
     assert isinstance(quota, DailyCallQuota) and quota.provider == "groq"
     with pytest.raises(QuotaExceeded):
         quota.acquire()  # 상한 0이면 보내지 않는다(실제 전송 없음)
+
+
+def test_groq_unused_reservation_returns_slot_to_postgresql(db_conn, pg_schema):
+    from app.db import Database
+
+    db = Database(pg_schema[1])
+    db.open()
+    try:
+        quota = DailyCallQuota(db, "groq", 1, synthetic=True)
+        release = quota.reserve()
+        with pytest.raises(QuotaExceeded):
+            quota.acquire()
+        release()
+        assert quota.used_today() == 0
+        assert quota.acquire() == 1
+    finally:
+        db.close()

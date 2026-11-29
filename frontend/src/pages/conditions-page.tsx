@@ -11,6 +11,7 @@ import { AmountInput } from '@/components/conditions/amount-input'
 import { EndSessionControl } from '@/components/session/end-session'
 import { CheckboxCards, RadioCards } from '@/components/conditions/option-cards'
 import { Button, buttonVariants } from '@/components/ui/button'
+import { SessionInputGate } from '@/components/session-input-gate'
 import { Field, Fieldset, inputClass } from '@/components/ui/field'
 import { cn } from '@/lib/cn'
 import {
@@ -134,6 +135,7 @@ export function ConditionsPage() {
           </div>
         )}
 
+        <SessionInputGate>
         <form ref={formRef} onSubmit={submit} noValidate className="mt-6 space-y-4" aria-label="생활 조건 입력">
           {errorCount > 0 && (
             <p role="alert" className="flex items-start gap-2 rounded-xl border border-coral/40 bg-coral-50 px-4 py-3 text-sm font-medium text-coral-ink">
@@ -258,6 +260,7 @@ export function ConditionsPage() {
           </div>
           <p role="status" className="min-h-5 text-sm text-ink-muted">{notice === 'reset' ? '입력한 조건을 모두 지웠어요.' : ''}</p>
         </form>
+        </SessionInputGate>
         <div className="mt-6">
           <EndSessionControl />
         </div>

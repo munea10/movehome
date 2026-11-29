@@ -1,4 +1,4 @@
-import { handleServerExpiry, noteResponseSession, sessionMark } from '@/lib/session'
+import { handleServerExpiry, noteGeneration, noteResponseSession, sessionMark } from '@/lib/session'
 import { ApiError, fallbackMessage, toApiErrorCode } from './errors'
 
 export { ApiError } from './errors'
@@ -8,6 +8,9 @@ const API_BASE = import.meta.env.VITE_API_BASE_URL ?? ''
 // 백엔드의 외부 API 재시도(NFR-002·AI-REQ-02)와 별개인 프론트 요청 제한 시간.
 export const SESSION_HEADER = 'X-MoveHome-Session'
 export const CLOSED_HEADER = 'X-MoveHome-Session-Closed'
+/** 초기화 세대(C2 5차, 공개 값). 요청에는 이 탭의 세대, 응답에는 지금 세대 */
+export const GENERATION_HEADER = 'X-MoveHome-Generation'
+export const GENERATION_RESET_HEADER = 'X-MoveHome-Generation-Reset'
 
 export const REQUEST_TIMEOUT_MS = { default: 15_000, text: 35_000, image: 45_000 } as const
 
@@ -85,6 +88,8 @@ async function request(
   const headers: Record<string, string> = {}
   // 이 탭이 묶인 세션을 밝혀, 그 세션이 끝났으면 서버가 다른 세션에 쓰지 않게 한다(공개 식별자, 토큰 아님).
   if (sent.session) headers[SESSION_HEADER] = sent.session
+  if (sent.tabGeneration) headers[GENERATION_HEADER] = sent.tabGeneration
+  else if (method === 'GET' && path === '/api/session/conditions') headers[GENERATION_HEADER] = 'none'
   Object.assign(headers, opts.headers)
   if (body && 'json' in body) {
     headers['Content-Type'] = 'application/json'
@@ -114,6 +119,8 @@ async function request(
     throw new ApiError(status, 'NETWORK_ERROR', fallbackMessage('NETWORK_ERROR'), true)
   }
 
+  // 세대가 초기화 전 것이면 이 탭의 데이터를 먼저 지운다(성공·실패 응답 모두). 그 뒤의 처리는 이전 세대의 늦은 응답으로 다룬다.
+  noteGeneration(sent, response.headers.get(GENERATION_HEADER), response.headers.get(GENERATION_RESET_HEADER) === '1')
   if (response.ok) {
     const closedOnSuccess = (response.headers.get(CLOSED_HEADER) ?? '').split(',').map((id) => id.trim()).filter(Boolean)
     noteResponseSession(sent, response.headers.get(SESSION_HEADER) || null, closedOnSuccess)

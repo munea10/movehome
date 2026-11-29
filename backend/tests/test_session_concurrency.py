@@ -12,11 +12,12 @@ import time
 
 import pytest
 import uvicorn
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 
 from app.main import create_app
 from app.schemas import LivingConditions
-from app.sessions import SessionStore
+from app.session_generation import GEN_HEADER
+from app.sessions import SessionStore, generation_public
 from tests.conftest import make_settings
 from tests.test_session_api import JEONSE, SESSION, URL, VALID, cookie_name
 
@@ -85,8 +86,19 @@ def cookies(*tokens: str | None) -> str:
 def raw(client: TestClient, method: str, path: str, *tokens: str | None, body=None):
     """쿠키 저장소를 공유하지 않도록, 요청을 보낼 때의 쿠키를 직접 지정한다."""
     client.cookies.clear()
+    generations = getattr(client.app.state, "test_generations", {})
+    proof = [generations[t] for t in tokens if t in generations]
+    headers = {}
     header = cookies(*tokens)
-    return client.request(method, path, json=body, headers={"Cookie": header} if header else {})
+    if proof:
+        active = [pair for pair in proof if client.app.state.sessions.generation_active(generation_public(pair[1]))]
+        if active or method == "PUT":
+            name, value = (active or proof)[-1]
+            headers[GEN_HEADER] = generation_public(value)
+            header = "; ".join(filter(None, [header, *(f"{k}={v}" for k, v in proof)]))
+    if header:
+        headers["Cookie"] = header
+    return client.request(method, path, json=body, headers=headers)
 
 
 def set_cookies(response) -> dict[str, str]:
@@ -94,6 +106,8 @@ def set_cookies(response) -> dict[str, str]:
     found = {}
     for header in response.headers.get_list("set-cookie"):
         name, value = header.split(";", 1)[0].split("=", 1)
+        if name.startswith("mh_gen_"):
+            continue  # 초기화 세대 쿠키(C2 5차)는 세션 쿠키가 아니다
         found[name] = value.strip('"')
     return found
 
@@ -104,6 +118,10 @@ def begin(client: TestClient, *tokens: str | None) -> str:
     assert response.status_code == 204
     fresh = [v for v in set_cookies(response).values() if v]
     assert len(fresh) == 1
+    generation = next((k, v) for k, v in client.cookies.items() if k.startswith("mh_gen_"))
+    if not hasattr(client.app.state, "test_generations"):
+        client.app.state.test_generations = {}
+    client.app.state.test_generations[fresh[0]] = generation
     return fresh[0]
 
 
@@ -249,18 +267,13 @@ def test_delayed_first_save_without_any_session_is_rejected(client, store):
 
 
 def test_delayed_start_does_not_hide_or_replace_the_new_session(client, store):
-    """종료 전에 보낸 세션 시작이 늦게 도착해도 빈 세션만 생기고, 이미 저장한 새 세션을 가리지 않는다."""
+    """종료 전에 보낸 세션 시작은 빈 세션도 만들지 않고, 뒤에 시작된 세션은 유지한다."""
     token = save(client, JEONSE)
     assert raw(client, "DELETE", SESSION, token).status_code == 204
     fresh = save(client, VALID)
-    late = begin(client, token)
-    for order in ((fresh, late), (late, fresh)):
-        assert stored(client, *order)["housingType"] == "monthly"
-    assert raw(client, "PUT", URL, late, fresh, body=JEONSE).status_code == 204
-    assert stored(client, fresh)["housingType"] == "jeonse"
-    # 종료는 실려 온 세션을 모두 끝낸다.
-    assert raw(client, "DELETE", SESSION, late, fresh).status_code == 204
-    assert store.count() == 0
+    late = raw(client, "POST", SESSION, token)
+    assert late.status_code == 401 and not any(set_cookies(late).values())
+    assert store.count() == 1 and stored(client, fresh)["housingType"] == "monthly"
 
 
 @pytest.mark.parametrize("forget", ["record trimmed", "record expired", "server restart"])
@@ -284,7 +297,8 @@ def test_ended_session_stays_ended_after_its_record_is_gone(clock, forget):
         assert c.app.state.sessions.count() == count
         assert stored(c, token) is None
         # 새 활동은 정상적으로 새 세션을 시작한다.
-        fresh = begin(c, token)
+        assert raw(c, "POST", SESSION, token).status_code == 401
+        fresh = begin(c)
         assert raw(c, "PUT", URL, token, fresh, body=JEONSE).status_code == 204
         assert stored(c, fresh)["housingType"] == "jeonse"
 
@@ -374,17 +388,16 @@ def test_full_store_rejects_new_session_and_keeps_existing_conditions(clock):
         clock.advance(30 * 60)  # 미사용 만료로 자리가 나면 다시 시작할 수 있다
         assert third.post("/api/session").status_code == 204
 
-def test_put_started_after_expiry_crossing_an_explicit_end_is_rejected(client, put_client, store, clock, gate):
+def test_put_started_after_expiry_is_rejected_before_body_even_after_explicit_end(client, put_client, store, clock, gate):
     token = save(client)
     clock.advance(30 * 60)
     assert store.sweep() == 1
     gate.arm()
-    result = start(lambda: raw(put_client, "PUT", URL, token, body=JEONSE))
-    assert gate.reached.wait(WAIT_S)
+    assert raw(put_client, "PUT", URL, token, body=JEONSE).status_code == 401
     assert raw(client, "DELETE", SESSION, token).status_code == 204
     assert store.lookup(token, touch=False).reason == "ended"
-    gate.resume.set()
-    assert result().status_code == 401
+    assert raw(put_client, "PUT", URL, token, body=JEONSE).status_code == 401
+    assert not gate.reached.is_set()
     assert store.count() == 0
 
 
@@ -428,12 +441,13 @@ def live_server(store: SessionStore):
         thread.join(WAIT_S)
 
 
-def head(method: str, path: str, token: str | None, length: int) -> bytes:
+def head(method: str, path: str, token: tuple[str, tuple[str, str]] | None, length: int) -> bytes:
     lines = [f"{method} {path} HTTP/1.1", "Host: 127.0.0.1", "Connection: close", f"Content-Length: {length}"]
     if length:
         lines.append("Content-Type: application/json")
     if token:
-        lines.append(f"Cookie: {cookies(token)}")
+        sid, (name, value) = token
+        lines.extend([f"Cookie: {cookies(sid)}; {name}={value}", f"{GEN_HEADER}: {generation_public(value)}"])
     return ("\r\n".join(lines) + "\r\n\r\n").encode()
 
 
@@ -445,16 +459,18 @@ def read_all(sock: socket.socket) -> tuple[int, str]:
     return int(text.split(" ", 2)[1]), text
 
 
-def exchange(port: int, method: str, path: str, token: str | None, body: bytes = b"") -> tuple[int, str]:
+def exchange(port: int, method: str, path: str, token: tuple[str, tuple[str, str]] | None, body: bytes = b"") -> tuple[int, str]:
     with socket.create_connection(("127.0.0.1", port), timeout=WAIT_S) as sock:
         sock.sendall(head(method, path, token, len(body)) + body)
         return read_all(sock)
 
 
-def live_save(port: int, body: dict) -> str:
+def live_save(port: int, body: dict) -> tuple[str, tuple[str, str]]:
     status, text = exchange(port, "POST", SESSION, None)
     assert status == 204
-    token = text.split("mh_sid_", 1)[1].split("=", 1)[1].split(";", 1)[0]
+    sid = text.split("mh_sid_", 1)[1].split("=", 1)[1].split(";", 1)[0]
+    gen_name, gen_value = text[text.index("mh_gen_"):].split(";", 1)[0].split("=", 1)
+    token = (sid, (gen_name, gen_value))
     assert exchange(port, "PUT", URL, token, as_json(body))[0] == 204
     return token
 
@@ -478,7 +494,7 @@ def test_slow_body_put_started_before_end_does_not_revive_session():
             sock.sendall(body[10:])
             status, text = read_all(sock)
         assert status == 401 and "SESSION_EXPIRED" in text
-        assert cookie_name(fresh) not in text
+        assert cookie_name(fresh[0]) not in text
         assert store.count() == 1
         assert "monthly" in exchange(port, "GET", URL, fresh)[1]
 

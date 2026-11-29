@@ -11,7 +11,7 @@ import time
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from pydantic import SecretStr
 
 from app.ai import AIError, GroqProvider
@@ -655,9 +655,10 @@ def test_anonymous_user_gets_five_turn_context_from_first_question(api, ai):
     assert [len(h) for h in history_sent(ai)] == [0, 1, 2, 3, 4, 5, 5]
 
 
-def test_without_session_history_is_ignored_and_no_conversation_id(api, ai):
-    body = ok(ask(api))
-    assert body["conversationId"] is None
+def test_without_session_cannot_send_history_to_provider(api, ai):
+    refused = ask(api, headers={"X-MoveHome-Generation": "none"})
+    assert refused.status_code == 401 and not ai.calls
+    start(api)
     ok(ask(api, "그럼 과태료는?", conversationId="x" * 22, history=[{"query": "전입신고 기한 안내", "answer": "가짜 이전 답변"}]))
     assert history_sent(ai)[-1] == []
 

@@ -262,7 +262,7 @@ class Cdp {
 let browser
 
 class Tab {
-  static async open(context, url, { noLocks = false } = {}) {
+  static async open(context, url, { noLocks = false, noChannel = false } = {}) {
     const { targetId } = await browser.send('Target.createTarget', { url: 'about:blank', browserContextId: context })
     const { sessionId } = await browser.send('Target.attachToTarget', { targetId, flatten: true })
     const tab = new Tab()
@@ -277,6 +277,8 @@ class Tab {
     for (const domain of ['Page', 'Runtime', 'Network']) await tab.send(`${domain}.enable`)
     // Web Locks가 없는 브라우저를 흉내 낸다(앱 코드보다 먼저 실행).
     if (noLocks) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { Object.defineProperty(Navigator.prototype, 'locks', { get() { return undefined } }) } catch (e) {}" })
+    // BroadcastChannel이 없는 브라우저를 흉내 낸다(탭 사이 알림이 전혀 오지 않음, C2 5차).
+    if (noChannel) await tab.send('Page.addScriptToEvaluateOnNewDocument', { source: "try { Object.defineProperty(window, 'BroadcastChannel', { value: undefined, configurable: true }) } catch (e) {}" })
     if (url) await tab.go(url)
     return tab
   }
@@ -308,7 +310,7 @@ class Tab {
   value(selector) { return this.eval(`document.querySelector(${JSON.stringify(selector)})?.value ?? null`) }
   /** 실제 키보드 입력 */
   async type(selector, text) {
-    await until(() => this.eval(`document.querySelector(${JSON.stringify(selector)}) !== null`), selector)
+    await until(() => this.eval(`Boolean(document.querySelector(${JSON.stringify(selector)} + ':enabled'))`), selector)
     await this.eval(`document.querySelector(${JSON.stringify(selector)}).focus()`)
     await this.send('Input.insertText', { text })
     await until(async () => (await this.value(selector)) === text, `입력 ${selector}`)
@@ -817,6 +819,46 @@ async function realChecks() {
     await b.go(`${REAL}/conditions`)
     await until(async () => (await b.state()).saved === '합성종료뒤새역', '같은 브라우저의 다른 탭도 새 세션을 복원')
   })
+  // ── C2 5차(Codex 재현): Web Locks·BroadcastChannel 모두 없음. 탭 A 초기화(DELETE 204) 뒤 탭 B가 이전 조건을 저장하면 204, GET이 복원했다 ──
+  await check('real', 'C2 최초 세대 응답 전에는 화면에서 개인정보를 입력할 수 없다', async (open) => {
+    const held = proxy.hold('GET', CONDITIONS, 'response')
+    try {
+      const tab = await open(`${REAL}/conditions`)
+      await held.arrived
+      assert.ok(await tab.eval("document.querySelector('input#cond-workLocation')?.matches(':disabled')"))
+      held.release()
+      await until(() => tab.eval("document.querySelector('input#cond-workLocation')?.matches(':enabled')"), '세대 확인 뒤 입력 가능')
+    } finally {
+      held.release()
+    }
+  })
+  await check('real', 'C2 5차 Web Locks·BroadcastChannel 없이 다른 탭이 초기화한 뒤 이전 탭의 저장으로 조건이 복원되지 않고, 이후 새 저장은 정상이다', async (open) => {
+    const opts = { noLocks: true, noChannel: true }
+    const a = await open(`${REAL}/conditions`, opts)
+    await a.save({ ...DRAFT, workLocation: '합성초기화전역' })
+    const b = await open(`${REAL}/conditions`, opts)
+    assert.deepEqual(await b.eval('[navigator.locks === undefined, typeof BroadcastChannel]'), [true, 'undefined'], 'Web Locks·BroadcastChannel 비활성')
+    await until(async () => (await b.state()).saved === '합성초기화전역', '탭 B가 같은 세션 조건을 복원')
+    await a.startEnd()
+    await a.ended()
+    await sleep(300)
+    assert.equal((await b.state()).saved, '합성초기화전역', '알림이 없어 탭 B는 초기화를 모른다(재현 조건)')
+    // 이전 입력을 이어 고쳐 저장한다(같은 값은 저장 요청을 보내지 않으므로). 수정 전에는 새 세션이 만들어져 PUT 204였다.
+    const from = b.requests.length
+    await b.startSave({ ...DRAFT, workLocation: '합성초기화전역고침' })
+    await until(async () => !(await b.state()).saving, '탭 B 저장 처리')
+    assert.ok(b.requests.slice(from).some((r) => r.startsWith('POST /api/session') || r.startsWith('PUT /api/session')), '탭 B가 실제로 시작·저장 요청을 보냄')
+    await assertCleared(b, '초기화 전 탭 B')
+    const c = await open(`${REAL}/conditions`, opts)
+    await until(async () => ['done', 'error'].includes((await c.state()).restore), '새 탭 준비')
+    assert.equal((await c.state()).saved, null, '어느 탭에서도 초기화 전 조건이 복원되지 않음')
+    assert.equal(await c.serverWork(API), null, '서버에도 없음')
+    assert.equal((await b.cookies()).length, 0, '초기화 전 탭의 저장으로 세션이 생기지 않음')
+    // 지운 뒤 새로 입력한 저장은 정상(새 세션 하나)
+    await b.save({ ...DRAFT, workLocation: '합성초기화뒤역' })
+    assert.equal(await c.serverWork(API), '합성초기화뒤역')
+    assert.equal((await b.cookies()).length, 1, '새 세션 쿠키 하나')
+  })
   await check('real', 'C2 4차 Web Locks 없이 종료가 실패하면 진행 중이던 다른 탭의 시작을 무효화하지 않는다', async (open) => {
     const from = proxy.log.length // 프록시 기록은 실행 전체가 함께 쓴다. 이 검사 뒤의 요청만 본다.
     const a = await open(`${REAL}/conditions`, { noLocks: true })
@@ -864,6 +906,7 @@ async function realChecks() {
     const log = join(temp, 'ai-calls.jsonl')
     const before = existsSync(log) ? readFileSync(log, 'utf8').split('\n').filter(Boolean).length : 0
     const tab = await open(`${AI}/chat`)
+    await until(() => tab.eval("Boolean(document.querySelector('textarea:enabled'))"), '세대 확인')
     await tab.lib('chat-store', "(m) => m.askChat('합성 첫 질문입니다')")
     await until(() => existsSync(log) && readFileSync(log, 'utf8').split('\n').filter(Boolean).length > before, '분류 호출 시작')
     await tab.lib('chat-store', '(m) => m.resetChat()')

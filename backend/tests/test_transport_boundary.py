@@ -142,8 +142,8 @@ def test_timeout_during_dns_wait_returns_on_time_and_never_sends(provider_server
 
 
 def test_transmit_gate_orders_cancel_after_first_write(provider_server, stalled_dns):
-    """세션 종료(wait=True)는 경계가 끝날 때까지 기다린다. 확인 도중에 들어온 취소는 확인 뒤 쓰기 직전에 보이므로 보내지 않는다
-    (H7 4차 전에는 확인을 통과한 요청을 보냈다. 지금은 '취소 → 쓰지 않음' 또는 '쓰기 → 취소'의 두 순서만 남는다)."""
+    """세션 종료(wait=True)는 확인 단계를 기다리지 않는다(H7 5차, 이전에는 확인이 끝날 때까지 기다렸다).
+    확인 도중에 들어온 취소는 확인 뒤 쓰기 직전에 보이므로 보내지 않는다('취소 → 쓰지 않음' 또는 '쓰기 → 취소'만 남는다)."""
     stalled_dns["release"].set()
     provider = make(provider_server)
     scope = CallScope(time.monotonic() + 10)
@@ -159,10 +159,11 @@ def test_transmit_gate_orders_cancel_after_first_write(provider_server, stalled_
     t, box = in_thread(lambda: call(provider, scope, slow_gate))
     assert entered.wait(5)
     started = time.monotonic()
-    scope.cancel("cancelled")  # 경계가 끝날 때까지 기다린다
+    scope.cancel("cancelled")  # 확인 중이므로 기다리지 않는다
     waited = time.monotonic() - started
     t.join(5)
-    assert Provider.received == [] and waited >= 0.1 and provider.usage.requests == 0
+    time.sleep(0.2)
+    assert Provider.received == [] and waited < 0.05 and provider.usage.requests == 0
     assert box["error"].kind == "cancelled"
 
 

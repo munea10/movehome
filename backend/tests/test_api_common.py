@@ -3,7 +3,7 @@ import io
 import logging
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from pydantic import ValidationError
 
 from app.main import create_app

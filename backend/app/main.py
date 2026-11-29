@@ -14,6 +14,7 @@ from fastapi.middleware.cors import CORSMiddleware
 
 from .ai import AIService, GroqProvider, TextProvider
 from .chat import ChatService
+from .session_generation import GenerationMiddleware
 from .config import Settings, get_settings
 from .db import Database
 from .errors import install_error_handlers
@@ -75,6 +76,8 @@ def touch_session(request: Request) -> None:
     tokens = session.session_tokens(request)
     if tokens:
         found = request.app.state.sessions.resolve(tokens, touch=True)
+        if found.data is not None:
+            request.app.state.sessions.touch_generation(found.data.generation)
         request.state.session_moved = found.moved  # 합친 중복 세션(C2)을 응답 머리글로 알린다
 
 
@@ -116,6 +119,11 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):
+        from multiprocessing import parent_process
+
+        # Uvicorn의 다중 워커와 리로더는 자식 프로세스에서 앱을 시작한다.
+        if parent_process() is not None:
+            raise RuntimeError("In-memory session generations require one worker without reload")
         db.open()
         sweeper = asyncio.create_task(_sweep_forever(store, settings.session_sweep_interval_s))
         # 예약 수집은 SCHEDULER_ENABLED=true일 때만 돈다(기본 비활성). 회차는 DB에서 한 프로세스만 차지한다.
@@ -189,14 +197,17 @@ def create_app(settings: Settings | None = None, *, database: Database | None = 
     app.include_router(pending.router)
 
     # 나중에 추가한 미들웨어가 바깥쪽이다: CORS → 요청 처리(로깅·크기·출처) → 라우터
+    app.add_middleware(GenerationMiddleware)  # 가장 안쪽: 출처 확인·본문 제한을 통과한 요청만(C2 5차 초기화 세대)
     app.add_middleware(RequestMiddleware, allowed_origins=settings.allowed_origins)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=settings.allowed_origins,
         allow_credentials=True,
         allow_methods=["GET", "POST", "PUT", "DELETE"],
-        allow_headers=["Content-Type", "X-MoveHome-Session", "X-MoveHome-Start", "X-MoveHome-Start-Revoke", "X-MoveHome-Admin-CSRF"],
-        expose_headers=["X-MoveHome-Session", "X-MoveHome-Session-Closed", "X-MoveHome-Session-Moved", "Retry-After"],
+        allow_headers=["Content-Type", "X-MoveHome-Session", "X-MoveHome-Start", "X-MoveHome-Start-Revoke", "X-MoveHome-Admin-CSRF",
+                       "X-MoveHome-Generation", "X-MoveHome-Conversation"],
+        expose_headers=["X-MoveHome-Session", "X-MoveHome-Session-Closed", "X-MoveHome-Session-Moved", "X-MoveHome-Generation",
+                        "X-MoveHome-Generation-Reset", "Retry-After"],
         max_age=600,
     )
     return app

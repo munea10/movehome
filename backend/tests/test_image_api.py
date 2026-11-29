@@ -8,7 +8,7 @@ import threading
 import time
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 
 from app import vision
 from app.ai import AIError

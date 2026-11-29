@@ -30,16 +30,21 @@ from dataclasses import dataclass, field
 from typing import Literal
 
 from .cancel import CallScope
+from .errors import ApiError
 from .privacy import mask_sensitive
 
 CHAT_CONTEXT_TURNS = 5
 MAX_CONVERSATIONS = 4  # 같은 브라우저의 탭마다 대화가 따로 있을 수 있다.
+MAX_RETIRED_CONVERSATIONS = 32
 _TOKEN = re.compile(r"^[A-Za-z0-9_-]{43}$")  # token_urlsafe(32)
 _PUBLIC_ID = re.compile(r"^[0-9a-f]{16}$")
 _START = re.compile(r"^[0-9a-f]{32}$")  # 세션 시작 1회의 일회용 무작위 값(C2 4차)
 _START_TTL_S = 10 * 60  # 시작 기록·무효화 기록을 두는 시간(요청 제한 시간보다 충분히 길게)
 MAX_STARTS_PER_REVOKE = 16
 _TOMBSTONE_TTL_S = 24 * 60 * 60
+# 초기화 세대(C2 5차): 세션 종료로 무효화한 브라우저 세대 값의 공개 해시를 이 시간만 둔다(세대 쿠키는 브라우저를 닫으면 사라진다).
+_GEN_TTL_S = 24 * 60 * 60
+_GEN = re.compile(r"^[0-9a-f]{32}$")
 _MAX_TURN_TEXT = 2000
 MAX_ANSWER_DIGEST = 1000  # 프론트가 이전 답변을 이 길이까지만 보낸다.
 
@@ -56,6 +61,7 @@ class ChatTurn:
 @dataclass(eq=False)
 class SessionData:
     last_activity: float
+    generation: str | None = None
     conditions: dict | None = None
     chat: deque[ChatTurn] = field(default_factory=lambda: deque(maxlen=CHAT_CONTEXT_TURNS))
     # 동시에 시작한 세션이 여럿이면 가장 나중에 저장한 것, 저장한 것이 없으면 먼저 만든 것을 쓴다.
@@ -67,8 +73,8 @@ class SessionData:
     conversations: OrderedDict[str, deque[tuple[str, str | None]]] = field(default_factory=OrderedDict)
     # 이 세션을 쓰는 진행 중 상담 요청
     scopes: set[CallScope] = field(default_factory=set)
-    # '새 대화'로 초기화한 대화 식별자(최근 32개). 첫 응답 전에 초기화해도 늦은 요청이 그 식별자로 다시 시작하지 못하게 한다.
-    reset_ids: deque[str] = field(default_factory=lambda: deque(maxlen=32))
+    # 끝난 대화의 요청이 돌아오지 않도록 상한에 도달하면 이 세션에서 추가 대화를 열지 않는다.
+    reset_ids: set[str] = field(default_factory=set)
 
     def digest(self, text: str) -> str:
         return hmac.new(self.chat_key, text.encode("utf-8"), hashlib.sha256).hexdigest()
@@ -132,6 +138,8 @@ class Resolved:
     moved: tuple[tuple[str, str], ...] = ()
     # 이 시작은 종료 전에 시작했고 종료 때 무효화됐다(C2 4차): 세션을 만들지도, 기존 세션을 돌려주지도 않는다.
     revoked: bool = False
+    # 시작 요청이 기대한(이 탭이 묶인) 세션이 이미 끝났다(C2 5차): 새 세션으로 대신하지 않는다(이전 탭 데이터가 새 세션으로 옮겨 가지 않게).
+    refused: bool = False
 
     @property
     def session_id(self) -> str | None:
@@ -154,6 +162,15 @@ def is_start(value: str | None) -> bool:
     return value is not None and _START.match(value) is not None
 
 
+def is_generation(value: str | None) -> bool:
+    return value is not None and _GEN.match(value) is not None
+
+
+def generation_public(value: str) -> str:
+    """세대 쿠키 값 → 탭에 알려 주는 공개 값(쿠키 값은 알아낼 수 없다)."""
+    return hashlib.sha256(b"movehome-session-generation:" + value.encode("ascii")).hexdigest()[:32]
+
+
 def _start_key(start: str) -> str:
     return hashlib.sha256(b"movehome-session-start:" + start.encode("ascii")).hexdigest()
 
@@ -168,21 +185,14 @@ def _key(token: str) -> str:
 
 
 class _StoreLock:
-    """세션 저장소 잠금. 잠금 안에서 취소하기로 한 상담 요청(CallScope)은 잠금을 푼 뒤에 cancel()한다.
-
-    전송 경계(CallScope.transmit)는 scope의 전송 경계 잠금을 잡은 채 세션·대화를 확인(저장소 잠금)한다. 저장소 잠금을 잡은 채
-    scope.cancel()(경계가 끝나기를 기다림)을 부르면 두 잠금을 반대 순서로 잡아 교착이 된다. 그래서 잠금 순서를 'scope → 저장소'
-    하나로 고정한다. 취소는 이 잠금을 연 함수가 돌아가기 전에 같은 스레드에서 끝나므로, 종료·초기화 응답(204)은
-    여전히 취소가 끝난 뒤에 나간다. 잠금을 푼 뒤 cancel() 전까지 시작한 첫 쓰기는 세션 확인에서 막히거나(이전 대화·생활 조건을
-    쓰는 요청), 종료 응답보다 먼저 일어난 쓰기다.
-    """
+    """세션 변경과 함께 새 쓰기를 차단하고, 잠금 밖에서 연결을 끊는다."""
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
-        self._pending: list[CallScope] = []
+        self._pending: list[tuple[CallScope, list[Callable[[], None]]]] = []
 
     def defer_cancel(self, scope: CallScope) -> None:
-        self._pending.append(scope)
+        self._pending.append((scope, scope.mark_cancelled("cancelled")))
 
     def __enter__(self) -> "_StoreLock":
         self._lock.acquire()
@@ -191,8 +201,9 @@ class _StoreLock:
     def __exit__(self, *exc) -> None:
         pending, self._pending = self._pending, []
         self._lock.release()
-        for scope in pending:
-            scope.cancel("cancelled")
+        # 종료를 기다리는 동안 다른 요청도 취소 신호와 연결 종료를 바로 받는다.
+        for scope, callbacks in pending:
+            scope.finish_cancel(callbacks, wait=False)
 
 
 class SessionStore:
@@ -211,6 +222,11 @@ class SessionStore:
         # 시작 값은 시작 1회마다 새로 만든 무작위 값이라 사용자·브라우저를 이어 주지 않고, 10분 뒤 지운다(영구 식별자 아님).
         self._starts: OrderedDict[str, tuple[float, str]] = OrderedDict()
         self._revoked_starts: OrderedDict[str, float] = OrderedDict()
+        # 초기화 세대(C2 5차): 세션 종료(초기화)로 무효화한 세대의 공개 값 → 무효화 시각. 이 프로세스 메모리에만, 24시간·상한까지.
+        self._revoked_gens: OrderedDict[str, float] = OrderedDict()
+        self._active_gens: OrderedDict[str, float] = OrderedDict()
+        # 초기화로 새로 준 세대(그 세대가 없을 때 열린 탭은 초기화 전 탭으로 본다)
+        self._reset_born: OrderedDict[str, float] = OrderedDict()
 
     # ── 조회·생성 ────────────────────────────────────────
     def create(self) -> tuple[str, SessionData]:
@@ -225,21 +241,30 @@ class SessionStore:
         with self._lock:
             return self._resolve_locked(tokens, self._clock(), touch, expected)
 
-    def start(self, tokens: Iterable[str], start: str | None = None) -> Resolved:
+    def start(self, tokens: Iterable[str], start: str | None = None, expected: str | None = None, *, generation: str | None = None) -> Resolved:
         """살아 있는 세션이 있으면 그대로 쓰고, 없으면 새 세션을 만든다(새 사용자 활동).
 
         start: 이 시작 요청의 일회용 값(C2 4차). 종료 때 이미 무효화된 값이면(종료 전에 시작해 늦게 도착한 요청) 아무 세션도
         만들거나 돌려주지 않는다(revoked). 새 세션을 만들면 그 세션을 이 값에 기록해, 나중에 무효화되면 닫을 수 있게 한다."""
         with self._lock:
             now = self._clock()
+            self._require_generation_locked(generation)
             self._prune_starts_locked(now)
             key = _start_key(start) if is_start(start) else None
             if key is not None and key in self._revoked_starts:
                 return Resolved(None, False, (), revoked=True)
+            if expected is not None:
+                # 이 탭은 이미 어떤 세션에 묶여 있다. 그 세션이 끝났으면(초기화·만료) 새 세션을 만들어 이전 데이터를 옮기지 않는다(C2 5차).
+                # 탭은 401로 끝난 세션을 알게 되어 데이터를 지운 뒤, 묶이지 않은 새 시작으로 다시 시작한다.
+                found = self._resolve_locked(tokens, now, True, expected)
+                if found.data is None:
+                    return Resolved(None, True, found.dead, closed=found.closed, moved=found.moved, refused=True)
+                return found
             found = self._resolve_locked(tokens, now, True)
             if found.data is not None:
                 return found
             token, data = self._create_locked(now)
+            data.generation = generation
             if key is not None:
                 self._starts[key] = (now, _key(token))
                 while len(self._starts) > self.max_sessions:
@@ -270,6 +295,81 @@ class SessionStore:
                 self._revoked_starts.popitem(last=False)
         return closed
 
+    # ── 초기화 세대(C2 5차) ─────────────────────────────────────
+    def generation_revoked(self, *values: str | None) -> bool:
+        with self._lock:
+            self._prune_gens_locked(self._clock())
+            return any(v is not None and v in self._revoked_gens for v in values)
+
+    def issue_generation(self, value: str, *, reset: bool = False) -> None:
+        with self._lock:
+            now = self._clock()
+            self._prune_gens_locked(now)
+            self._active_gens[value] = now
+            if reset:
+                self._reset_born[value] = now
+            while len(self._active_gens) > self.max_sessions:
+                expired, _ = self._active_gens.popitem(last=False)
+                self._reset_born.pop(expired, None)
+
+    def generation_active(self, value: str) -> bool:
+        with self._lock:
+            self._prune_gens_locked(self._clock())
+            return value in self._active_gens
+
+    def touch_generation(self, value: str | None) -> None:
+        if value is None:
+            return
+        with self._lock:
+            now = self._clock()
+            self._prune_gens_locked(now)
+            if value in self._active_gens:
+                self._active_gens[value] = now
+                self._active_gens.move_to_end(value)
+
+    def _require_generation_locked(self, value: str | None) -> None:
+        if value is not None:
+            self._prune_gens_locked(self._clock())
+            if value not in self._active_gens:
+                raise ApiError(401, "SESSION_EXPIRED", headers={"X-MoveHome-Generation-Reset": "1"})
+            self._active_gens[value] = self._clock()
+            self._active_gens.move_to_end(value)
+
+    def revoke_generations(self, values: Iterable[str | None]) -> list[str]:
+        with self._lock:
+            now = self._clock()
+            self._prune_gens_locked(now)
+            revoked = {value for value in values if value is not None and is_generation(value)}
+            for value in revoked:
+                self._active_gens.pop(value, None)
+                self._reset_born.pop(value, None)
+                self._revoked_gens[value] = now
+                self._revoked_gens.move_to_end(value)
+            while len(self._revoked_gens) > self.max_sessions:
+                self._revoked_gens.popitem(last=False)
+
+            closed = []
+            if revoked:
+                for key, data in list(self._sessions.items()):
+                    if data.generation in revoked:
+                        closed.append(data.public_id)
+                        self._close_locked(key, now, "ended")
+            return closed
+
+    def generation_reset_born(self, value: str | None) -> bool:
+        with self._lock:
+            self._prune_gens_locked(self._clock())
+            return value is not None and value in self._reset_born
+
+    def _prune_gens_locked(self, now: float) -> None:
+        for table, ttl in ((self._active_gens, self.idle_seconds), (self._revoked_gens, _GEN_TTL_S)):
+            while table:
+                if now - next(iter(table.values())) < ttl:
+                    break
+                key, _ = table.popitem(last=False)
+                if table is self._active_gens:
+                    self._reset_born.pop(key, None)
+
     def _prune_starts_locked(self, now: float) -> None:
         for table in (self._starts, self._revoked_starts):
             while table:
@@ -279,9 +379,10 @@ class SessionStore:
                 table.popitem(last=False)
 
     # ── 생활 조건 ────────────────────────────────────────
-    def save_conditions(self, tokens: Iterable[str], conditions: dict, expected: str | None = None) -> Resolved:
+    def save_conditions(self, tokens: Iterable[str], conditions: dict, expected: str | None = None, *, generation: str | None = None) -> Resolved:
         """세션 확인과 쓰기를 한 잠금 안에서 처리한다. 살아 있는 세션이 없거나 기대한 세션이 아니면 아무것도 쓰지 않는다(data=None)."""
         with self._lock:
+            self._require_generation_locked(generation)
             found = self._resolve_locked(tokens, self._clock(), True, expected)
             if found.data is not None:
                 found.data.conditions = conditions
@@ -307,17 +408,18 @@ class SessionStore:
     # ── 상담 대화(FR-005) ───────────────────────────────────
     def begin_chat(
         self, tokens: Iterable[str], conversation: str | None, history: list[tuple[str, str | None]], *,
-        expected: str | None = None, scope: CallScope | None = None,
+        expected: str | None = None, scope: CallScope | None = None, generation: str | None = None,
     ) -> ChatTicket:
         """요청에 실린 이전 대화가 지금 살아 있는 세션의 같은 대화에서 서버가 실제로 답한 내용인지 확인한다.
 
         - 기대한 세션(expected)이 끝났으면 closed를 채워 돌려준다(아무것도 쓰지 않음).
-        - 세션이 없으면 이전 대화 없이 질문만으로 답한다(이전 방식 호환).
+        - 세션이 없으면 분석을 등록하지 않는다.
         - 대화 식별자가 없거나 이 세션에 없는 것(초기화·만료·다른 세션)이면 새 대화를 시작하고 이전 대화를 버린다.
         - 서버가 답한 적 없는 내용이면 이전 대화를 버린다. 질문은 맞고 답변만 다르면 답변만 버린다.
         scope를 주면 이 세션·대화에 등록해, 세션이 끝나거나 대화를 초기화하면 바로 취소되게 한다(검사와 등록이 한 잠금 안).
         """
         with self._lock:
+            self._require_generation_locked(generation)
             found = self._resolve_locked(tokens, self._clock(), True, expected)
             data = found.data
             if data is None:
@@ -326,6 +428,8 @@ class SessionStore:
                 return ChatTicket(data, conversation, (), reset=True)
             stored = data.conversations.get(conversation) if conversation else None
             if stored is None:
+                if len(data.reset_ids) >= MAX_RETIRED_CONVERSATIONS:
+                    return ChatTicket(data, conversation, (), reset=True)
                 # 프론트가 정한 새 대화 식별자를 쓴다(첫 응답 전에도 '새 대화'로 서버에서 취소할 수 있게). 없으면 서버가 만든다.
                 # 이 세션 안에서만 쓰이고 이전 대화 해시가 없으므로 이전 대화를 받아들이지 않는다.
                 conversation = conversation or secrets.token_urlsafe(16)
@@ -384,12 +488,13 @@ class SessionStore:
         with self._lock:
             found = self._resolve_locked(tokens, self._clock(), True, expected)
             if found.data is not None and conversation:
-                found.data.reset_ids.append(conversation)
                 self._drop_conversation_locked(found.data, conversation)
             return found
 
     def _drop_conversation_locked(self, data: SessionData, conversation: str) -> None:
         data.conversations.pop(conversation, None)
+        if len(data.reset_ids) < MAX_RETIRED_CONVERSATIONS:
+            data.reset_ids.add(conversation)
         for scope in [s for s in data.scopes if s.conversation == conversation]:
             data.scopes.discard(scope)
             self._lock.defer_cancel(scope)  # 잠금을 푼 뒤 취소(잠금 순서)

@@ -12,6 +12,7 @@ import {
   setChatDraft, subscribeChat,
 } from '@/lib/chat-store'
 import { ensureConditionsRestored } from '@/lib/conditions-store'
+import { SessionInputGate } from '@/components/session-input-gate'
 import { getImageState, subscribeImage } from '@/lib/image-store'
 
 /** UI-01 AI 정착 상담 (FR-001~005). */
@@ -163,6 +164,7 @@ export function ChatPage() {
       </div>
 
       <div className="shrink-0 border-t border-line/70 bg-canvas px-5 pb-[max(0.75rem,env(safe-area-inset-bottom))] pt-2 md:px-8">
+        <SessionInputGate>
         <Composer
           key={revision}
           text={draft}
@@ -171,6 +173,7 @@ export function ChatPage() {
           busy={busy}
           inputRef={inputRef}
         />
+        </SessionInputGate>
       </div>
 
       <dialog

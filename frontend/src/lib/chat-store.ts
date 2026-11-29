@@ -267,7 +267,9 @@ async function requestImage(turn: Turn, file: File, signal: AbortSignal) {
   form.append('image', file, file.type === 'image/png' ? 'upload.png' : 'upload.jpg')
   if (turn.query) form.append('query', turn.query)
   if (turn.district) form.append('district', turn.district)
-  return toImageReply(await sendImageChat(form, { signal }))
+  // 사진 분석도 이 대화에 묶는다(이미지 세션 취소): '새 대화'·세션 종료·만료 때 서버가 분석을 취소하고 늦은 결과를 돌려주지 않는다.
+  const headers: Record<string, string> = conversationId ? { 'X-MoveHome-Conversation': conversationId } : {}
+  return toImageReply(await sendImageChat(form, { signal, headers }))
 }
 
 async function run(turn: Turn, controller: AbortController) {
@@ -275,16 +277,21 @@ async function run(turn: Turn, controller: AbortController) {
     let patch: Partial<Turn>
     if (turn.image) {
       if (!sendingFile) throw new ApiError(0, 'UNKNOWN', fallbackMessage('UNKNOWN'))
-      patch = { status: 'done', imageReply: await requestImage(turn, sendingFile, controller.signal) }
-    } else {
-      // 대화 식별자는 서버 세션에 묶인다. 첫 질문 전에 익명 세션을 연다(생활 조건 저장과 무관, FR-005).
-      // 세션을 열지 못해도 질문만으로 답을 받는다.
       if (conversationId === null) {
         conversationId = newConversationId()
         confirmed = false
       }
-      // 대화 식별자는 서버 세션에 묶인다. 세션을 열지 못해도 질문만으로 답을 받는다.
-      await ensureServerSession(controller.signal).catch(() => null)
+      // 분석이 취소 가능한 서버 세션에 묶이도록 업로드 전에 시작 성공을 확인한다.
+      await ensureServerSession(controller.signal)
+      if (inflight !== controller || checkChatIdle() || !sendingFile) return
+      patch = { status: 'done', imageReply: await requestImage(turn, sendingFile, controller.signal) }
+    } else {
+      // 대화 식별자는 서버 세션에 묶인다. 첫 질문 전에 익명 세션을 연다(생활 조건 저장과 무관, FR-005).
+      if (conversationId === null) {
+        conversationId = newConversationId()
+        confirmed = false
+      }
+      await ensureServerSession(controller.signal)
       if (inflight !== controller || checkChatIdle()) return
       const response = await sendChat({ query: turn.query, ...historyBody() }, { signal: controller.signal })
       patch = { status: 'done', response: safeReply(response), conversation: response.conversationId ?? null }

@@ -3,8 +3,10 @@ import { useEffect, useId, useRef, useState, useSyncExternalStore, type FormEven
 import { useNavigate } from 'react-router-dom'
 import { ROUTES } from '@/app/routes'
 import { Button } from '@/components/ui/button'
+import { SessionInputGate } from '@/components/session-input-gate'
 import { MAX_QUESTION, stageHomeQuestion } from '@/lib/chat-store'
 import { cn } from '@/lib/cn'
+import { ensureConditionsRestored } from '@/lib/conditions-store'
 import { attachImage, getImageState, markAttachmentSentFromHome, removeAttachment, subscribeImage } from '@/lib/image-store'
 import { IMAGE_ACCEPT } from '@/lib/image-upload'
 import { registerSessionPart, scheduleSessionCheck } from '@/lib/session'
@@ -20,6 +22,7 @@ export function AskBox() {
   const [error, setError] = useState<string | null>(null)
   // 첨부 사진은 상담과 같은 공통 저장소에 둔다: 같은 검증(형식·용량·손상·위장)을 거치고, 30분 미사용 때 함께 지워진다.
   const { attachment: image, previewUrl: preview, attachError, checking } = useSyncExternalStore(subscribeImage, getImageState)
+  useEffect(() => { ensureConditionsRestored() }, [])
 
   // 아직 보내지 않은 질문도 세션 만료·종료 때 함께 지운다(NFR-003).
   const hasText = text !== ''
@@ -61,6 +64,7 @@ export function AskBox() {
 
   return (
     <div>
+      <SessionInputGate>
       <form
         onSubmit={submit}
         className={cn(
@@ -151,6 +155,7 @@ export function AskBox() {
           </button>
         ))}
       </div>
+      </SessionInputGate>
     </div>
   )
 }

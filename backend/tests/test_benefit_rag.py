@@ -5,7 +5,7 @@
 import hashlib
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from pydantic import SecretStr
 
 from app import benefit_rag

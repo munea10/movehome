@@ -29,14 +29,18 @@ class Busy(Exception):
     """작업 스레드 한도가 찼다."""
 
 
+# 세션 종료·대화 초기화가 이미 시작한 첫 쓰기를 기다리는 최대 시간(H7 5차). 연결을 먼저 닫으므로 쓰기는 보통 바로 끝난다.
+CANCEL_WAIT_S = 1.0
+
+
 class CallScope:
-    """잠금 두 개를 쓴다(H7 4차).
-    - _lock: 취소 상태·콜백 목록만 잠깐 지킨다. 외부 작업·확인을 이 잠금 안에서 하지 않는다.
-    - _send: 실제 첫 쓰기 경계(transmit). 경계 안에서 세션·문서 확인을 하므로 오래 걸릴 수 있다.
-    취소 의사(reason)는 _lock만으로 바로 기록한다. 경계는 확인을 마친 뒤 쓰기 직전에 ready()로 다시 보므로,
-    확인 중에 들어온 취소·마감 뒤에는 처음 전송을 시작하지 않는다.
-    cancel(wait=True)(세션 종료·대화 초기화)는 이미 시작한 첫 쓰기가 끝날 때까지 기다려 '쓰기 → 종료 응답' 순서를 지킨다.
-    cancel(wait=False)(요청 마감)는 기다리지 않는다. 응답 마감이 확인 잠금에 밀리지 않는다.
+    """H7 5차: 취소가 확인 단계·네트워크 종료를 기다리지 않는다.
+    - _lock: 취소 상태·콜백·쓰기 중 표시만 잠깐 지킨다. 외부 작업·확인을 이 잠금 안에서 하지 않는다.
+    - 전송 확인(세션·문서)은 어떤 잠금도 잡지 않고 한다(transmit은 들어올 때 확인만). 실제 첫 쓰기 직전에 writing()이
+      잠금 안에서 취소·마감을 다시 확인하고 '쓰는 중'으로 표시한다. 확인 중 들어온 취소·마감 뒤에는 쓰지 않는다.
+    - cancel(): 취소 의사를 기록하고 연결 닫기(콜백)를 먼저 부른다(멈춘 쓰기를 끊는다). wait=True(세션 종료·대화 초기화)는
+      그 뒤 이미 시작한 첫 쓰기가 끝나기를 최대 CANCEL_WAIT_S만 기다린다. 확인 단계는 기다리지 않는다. wait=False(요청 마감)는 기다리지 않는다.
+    한계: 이미 커널·상대에게 넘어간 바이트는 되돌리지 못한다.
     """
 
     def __init__(self, deadline: float, *, clock: Callable[[], float] = time.monotonic, conversation: str | None = None):
@@ -44,8 +48,8 @@ class CallScope:
         self.conversation = conversation
         self._clock = clock
         self._lock = threading.Lock()
-        self._send = threading.Lock()
-        self._sender: int | None = None  # 지금 경계를 잡은 스레드
+        self._idle = threading.Condition(self._lock)
+        self._writers: set[int] = set()  # 지금 첫 쓰기 중인 스레드
         self._reason: Reason | None = None
         self._callbacks: dict[int, Callable[[], None]] = {}
         self._next = 0
@@ -54,28 +58,44 @@ class CallScope:
     def reason(self) -> Reason | None:
         return self._reason
 
+    @property
+    def writing_now(self) -> bool:
+        with self._lock:
+            return bool(self._writers)
+
     def remaining(self) -> float:
         return self.deadline - self._clock()
 
     def cancel(self, reason: Reason, *, wait: bool = True) -> None:
-        """취소 의사를 바로 기록하고 진행 중인 연결 닫기를 부른다.
-        wait=True면 이미 시작한 첫 쓰기가 끝날 때까지 기다린다(경계를 잡은 스레드 자신이 부른 경우는 기다리지 않는다:
-        그 스레드는 ready()에서 취소를 보고 쓰지 않는다)."""
+        """취소 의사를 바로 기록하고 진행 중인 연결 닫기를 부른다(먼저 닫아 멈춘 쓰기를 끊는다).
+        wait=True면 이미 시작한 첫 쓰기가 끝나기를 최대 CANCEL_WAIT_S 기다린다(쓰는 스레드 자신이 부르면 기다리지 않는다)."""
+        self.finish_cancel(self.mark_cancelled(reason), wait=wait)
+
+    def mark_cancelled(self, reason: Reason) -> list[Callable[[], None]]:
+        """전송을 먼저 차단하고, 연결 종료는 호출자가 잠금 밖에서 한다."""
         with self._lock:
-            first = self._reason is None
-            callbacks: list[Callable[[], None]] = []
-            if first:
-                self._reason = reason
-                callbacks = list(self._callbacks.values())
-                self._callbacks.clear()
-        if wait and self._sender != threading.get_ident():
-            with self._send:
-                pass
+            if self._reason is not None:
+                return []
+            self._reason = reason
+            callbacks = list(self._callbacks.values())
+            self._callbacks.clear()
+            return callbacks
+
+    def finish_cancel(self, callbacks: list[Callable[[], None]], *, wait: bool) -> None:
         for callback in callbacks:
             try:
                 callback()
             except Exception:  # noqa: BLE001, S110 - 연결 닫기 실패는 무시한다(결과는 어차피 버린다).
                 pass
+        if wait:
+            until = time.monotonic() + CANCEL_WAIT_S
+            me = threading.get_ident()
+            with self._lock:
+                while self._writers - {me}:
+                    left = until - time.monotonic()
+                    if left <= 0:
+                        break
+                    self._idle.wait(left)
 
     def check(self) -> None:
         """취소됐거나 마감이 지났으면 Cancelled. 지났으면 이 시점에 취소 상태로 바꾼다(기다리지 않음)."""
@@ -85,25 +105,35 @@ class CallScope:
             raise Cancelled(self._reason)
 
     def ready(self) -> None:
-        """쓰기 직전 확인(경계 안에서). 취소됐거나 마감이 지났으면 Cancelled(쓰지 않는다)."""
-        with self._lock:
-            if self._reason is None and self._clock() >= self.deadline:
-                self._reason = "timeout"
-            reason = self._reason
-        if reason is not None:
-            raise Cancelled(reason)
+        """확인(잠금 없이 기다리지 않음). 취소됐거나 마감이 지났으면 Cancelled."""
+        self.check()
 
     @contextmanager
     def transmit(self) -> Iterator[None]:
-        """실제 첫 쓰기 동안 잡는 경계. 들어올 때 취소·마감을 확인한다. 안에서 확인을 마친 뒤 쓰기 직전에 ready()를 다시 부른다.
-        세션 종료(cancel wait=True)는 이 경계가 끝날 때까지 기다리고, 요청 마감(cancel wait=False)은 기다리지 않는다."""
-        with self._send:
-            self._sender = threading.get_ident()
-            try:
-                self.ready()
-                yield
-            finally:
-                self._sender = None
+        """전송 경계의 바깥(세션·문서 확인 구간). 들어올 때 취소·마감만 확인하고 잠금은 잡지 않는다.
+        실제 첫 쓰기는 안에서 writing()으로 감싼다."""
+        self.ready()
+        yield
+
+    @contextmanager
+    def writing(self) -> Iterator[None]:
+        """실제 첫 쓰기 구간. 들어올 때 잠금 안에서 취소·마감을 다시 확인하고(거부면 쓰지 않음) '쓰는 중'으로 표시한다."""
+        me = threading.get_ident()
+        with self._lock:
+            reason = self._reason
+            if reason is None and self._clock() < self.deadline:
+                self._writers.add(me)
+            else:
+                reason = reason or "timeout"
+        if reason is not None:
+            self.cancel(reason, wait=False)
+            raise Cancelled(reason)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._writers.discard(me)
+                self._idle.notify_all()
 
     def on_cancel(self, callback: Callable[[], None]) -> Callable[[], None]:
         """취소될 때 부를 함수를 등록한다. 이미 취소됐으면 바로 부른다. 돌려받은 함수로 등록을 푼다."""

@@ -95,9 +95,46 @@ function schedule() {
 /** 요청으로 세션 데이터가 생긴 경우에도 마지막 사용자 활동을 기준으로 확인한다. */
 export { schedule as scheduleSessionCheck }
 
-/** 요청을 보낸 시점의 세션 표시. session: 그때 묶여 있던 세션(없으면 null) */
-export type SessionMark = { generation: number; seq: number; session: string | null }
-export const sessionMark = (): SessionMark => ({ generation, seq: ++requestSeq, session: current })
+/**
+ * 초기화 세대(C2 5차). 서버가 세션 경로 응답 머리글로 알려 주는 브라우저 세대의 공개 값(쿠키 값이 아니고 개인정보 없음).
+ * 이 탭이 처음 알게 된 세대를 요청에 실어, 다른 탭이 초기화(세션 종료)한 뒤에는 서버가 이 탭의 이전 데이터로 시작·저장·상담하지 않게 한다.
+ * BroadcastChannel·Web Locks가 없어도 동작한다. undefined: 아직 모름(보내지 않음), 'none': 처음 알았을 때 세대가 없었음.
+ */
+let tabGeneration: string | undefined
+export const currentGeneration = () => tabGeneration
+const generationListeners = new Set<() => void>()
+export function subscribeGeneration(listener: () => void) {
+  generationListeners.add(listener)
+  return () => { generationListeners.delete(listener) }
+}
+
+function setGeneration(next: string) {
+  if (next === tabGeneration) return
+  tabGeneration = next
+  for (const listener of generationListeners) listener()
+}
+
+/** 요청을 보낸 시점의 세션 표시. session: 그때 묶여 있던 세션(없으면 null), tabGeneration: 그때의 세대 */
+export type SessionMark = { generation: number; seq: number; session: string | null; tabGeneration?: string }
+export const sessionMark = (): SessionMark => ({ generation, seq: ++requestSeq, session: current, tabGeneration })
+
+/**
+ * 응답의 세대를 반영한다. value: 머리글 값(세션 경로가 아니면 null), reset: 서버가 이 탭의 세대를 초기화 전 것으로 판단함.
+ * reset이면 이 탭의 데이터를 모두 지우고(종료로 처리) 새 세대를 쓴다. 그 밖에는 처음 알게 됐을 때와, 같은 세대로 보낸 요청에
+ * 서버가 다른(무효화되지 않은) 세대를 알려 줄 때만 바꾼다.
+ */
+export function noteGeneration(sent: SessionMark, value: string | null, reset: boolean) {
+  if (value === null) return
+  const next = value === '' ? 'none' : value
+  if (reset) {
+    if (sent.tabGeneration !== tabGeneration) return // 이미 새 세대로 바꾼 뒤의 늦은 응답
+    setGeneration(next)
+    expireSession('session-expired', { ended: true, unbind: true })
+    return
+  }
+  if (tabGeneration === undefined) setGeneration(next)
+  else if (next !== 'none' && sent.tabGeneration === tabGeneration) setGeneration(next)
+}
 export const currentRequestSeq = () => requestSeq
 export const currentSession = () => current
 

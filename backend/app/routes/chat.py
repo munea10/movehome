@@ -18,6 +18,7 @@ from app.cancel import Busy, Cancelled
 from app.chat import DEADLINE_S, api_error, clean_text
 from app.errors import ApiError
 from app.schemas import ChatRequest, ChatResetRequest
+from app.session_generation import request_generation
 
 from .session import CLOSED_HEADER, SESSION_HEADER, expected_session, identify, session_tokens
 
@@ -40,9 +41,12 @@ def chat(body: ChatRequest, request: Request, response: Response) -> dict:
     expected = expected_session(request)
     query = clean_text(body.query)
     history = [(clean_text(t.query), None if t.answer is None else clean_text(t.answer)) for t in body.history]
-    ticket = store.begin_chat(tokens, body.conversationId, history, expected=expected, scope=scope)
+    ticket = store.begin_chat(tokens, body.conversationId, history, expected=expected, scope=scope,
+                              generation=request_generation(request))
     if ticket.closed:
         raise _closed(ticket.closed)
+    if ticket.data is None:
+        raise _closed(())
     if ticket.reset:
         raise ApiError(409, "CANCELLED")  # 이미 초기화한 대화의 늦은 요청
     session_id = ticket.data.public_id if ticket.data else None

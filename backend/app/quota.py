@@ -5,7 +5,7 @@
 - 저장소(DB)에 접근하지 못하면 세지 못하므로 보내지 않는다(QuotaUnavailable, 안전한 쪽).
 - 저장하는 값은 제공자·날짜·건수뿐이다. 요청 본문·주소·질문·인증키·사용자 정보를 저장하지 않는다.
 - 합성 시험 호출(synthetic=True)은 실제 사용량과 다른 행에 센다.
-- 한계: 서버가 보낸 시도만 센다. 제공자 콘솔의 실제 사용량·과금(다른 앱·다른 서버의 사용, 제공자 쪽 집계 기준 차이)을 대신하지 못한다.
+- 전송 전에 취소된 예약은 반환한다. 반환 시 DB가 장애면 한도를 보수적으로 차지한다. 제공자 콘솔의 사용량·과금을 대신하지 않는다.
 """
 import logging
 import re
@@ -38,9 +38,29 @@ class DailyCallQuota:
 
     def acquire(self) -> int:
         """호출 1회를 기록하고 오늘 사용한 수를 돌려준다. 한도를 넘으면 기록하지 않고 QuotaExceeded."""
+        return self._acquire(kst_day(self._clock()))
+
+    def reserve(self) -> Callable[[], None]:
+        """전송 직전 한도를 확보한다. 쓰기를 시작하지 않은 경우에만 반환한다."""
+        day = kst_day(self._clock())
+        self._acquire(day)
+
+        def release() -> None:
+            try:
+                with self._db.connection() as conn:
+                    conn.execute(
+                        "UPDATE external_call_usage SET used = used - 1, updated_at = now() "
+                        "WHERE provider = %s AND usage_day = %s AND synthetic = %s AND used > 0",
+                        (self.provider, day, self.synthetic),
+                    )
+            except Exception as exc:  # noqa: BLE001 - 반환에 실패하면 보수적으로 한도를 계속 차지한다.
+                logger.error("quota_release_failed provider=%s type=%s", self.provider, type(exc).__name__)
+
+        return release
+
+    def _acquire(self, day: date) -> int:
         if self.limit <= 0:
             raise QuotaExceeded()
-        day = kst_day(self._clock())
         try:
             with self._db.connection() as conn:
                 row = conn.execute(

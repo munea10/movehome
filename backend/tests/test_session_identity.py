@@ -1,7 +1,7 @@
 """세션 식별 머리글(H3·C1·C4·C6·B9). 응답이 어느 세션의 것인지, 기대한 세션이 아니면 쓰지 않는지."""
 import asyncio
 
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 
 from app.main import _sweep_forever, create_app
 from app.sessions import SessionStore
@@ -94,6 +94,7 @@ def cookies_for(app_client, store, tokens):
 def test_empty_duplicate_sessions_merge_into_one(client, store):
     """Codex 재현: Web Locks 없이 세 탭이 동시에 시작하면 쿠키 3개가 남았다. 다음 요청에서 데이터 없는 중복을 하나로 합친다."""
     from app.sessions import public_id
+    assert client.get(URL, headers={"X-MoveHome-Generation": "none"}).status_code == 200
     tokens = [store.create()[0] for _ in range(3)]
     for name, value in cookies_for(client, store, tokens).items():
         client.cookies.set(name, value, path="/api")

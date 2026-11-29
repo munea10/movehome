@@ -9,7 +9,7 @@
 """
 import json
 import logging
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import threading
 import time
 from collections.abc import Callable, Sequence
@@ -140,7 +140,6 @@ class GroqProvider:
             try:
                 self._wait_if_blocked(deadline, scope)
                 self._before_attempt(scope, precheck)
-                self._count_attempt(purpose)
                 content = self._call(purpose, body, deadline, scope, transmit)
                 if not validate(content):
                     raise AIError("bad_response")
@@ -155,13 +154,17 @@ class GroqProvider:
                     raise
         raise AssertionError("unreachable")
 
-    def _count_attempt(self, purpose: str) -> None:
+    def _reserve_attempt(self, purpose: str) -> Callable[[], None] | None:
         """한도를 넘었거나 카운터를 기록할 수 없으면 보내지 않는다(요청 본문·질문은 저장하지 않음). 재시도하지 않는다."""
         if self._quota is None:
-            return
+            return None
         from app.quota import QuotaExceeded, QuotaUnavailable
         try:
+            reserve = getattr(self._quota, "reserve", None)
+            if reserve is not None:
+                return reserve()
             self._quota.acquire()
+            return None
         except QuotaExceeded:
             logger.warning("ai_quota_exceeded purpose=%s", purpose)
             raise AIError("rate_limited") from None
@@ -202,19 +205,19 @@ class GroqProvider:
         scope.check()
 
     def _call(self, purpose: str, body: dict, deadline: float, scope: CallScope | None = None, transmit: Gate | None = None) -> dict:
-        timeout = min(CALL_TIMEOUT_S, deadline - self._clock())
-        if timeout <= 0:
+        started = self._clock()
+        if started >= deadline:
             raise AIError("timeout")
+        attempt_deadline = min(started + CALL_TIMEOUT_S, deadline)
         key = self._key.get_secret_value().strip()
         if not key or not key.isascii() or not key.isprintable() or " " in key:
             raise AIError("auth")
-        started = self._clock()
-        response = self._send(body, key, timeout, scope, transmit)
+        response = self._send(purpose, body, key, attempt_deadline, deadline, scope, transmit)
         elapsed = (self._clock() - started) * 1000
         # 응답이 늦게 끝났으면(시계 기준) 받았더라도 쓰지 않는다. 그 사이 취소됐어도 쓰지 않는다.
         if scope is not None:
             scope.check()
-        if self._clock() - started > timeout or self._clock() > deadline:
+        if self._clock() > attempt_deadline:
             raise AIError("timeout")
         if response.status_code == 429:
             wait = _seconds(response.headers.get("retry-after"))
@@ -232,7 +235,8 @@ class GroqProvider:
             raise AIError("unavailable" if response.status_code >= 500 else "auth")
         return self._parse(purpose, response, elapsed)
 
-    def _send(self, body: dict, key: str, timeout: float, scope: CallScope | None = None, transmit: Gate | None = None) -> httpx.Response:
+    def _send(self, purpose: str, body: dict, key: str, attempt_deadline: float, deadline: float,
+              scope: CallScope | None = None, transmit: Gate | None = None) -> httpx.Response:
         """실제 경과 시간으로 제한한다. 시간이 지나거나 취소되면 이 호출 전용 연결을 닫고 결과를 버린다.
 
         호출은 한도가 있는 작업 스레드(pool)에서 한다. 자리가 없으면 보내지 않는다(unavailable).
@@ -242,37 +246,49 @@ class GroqProvider:
         # 리다이렉트를 따라가지 않아 인증키가 다른 주소로 가지 않는다.
         # 실제 첫 쓰기 직전(DNS·연결·TLS 뒤)에 요청 범위(취소·마감)와 호출한 쪽의 확인(세션·근거 문서)을 함께 연다.
         opened = _combine(scope, transmit)
-        # 이 시도만의 포기 표시. 개별 제한(15초)으로 이 시도를 포기해도 요청 전체(scope)는 살아 있을 수 있다(재시도·전체 30초).
-        # 포기한 시도의 작업 스레드는 DNS 등에 멈춘 채 남으므로, 나중에 풀려도 보내지 않게 이 시도의 경계를 닫는다.
-        # 첫 쓰기 동안 같은 잠금을 잡아 '포기 → 쓰지 않음' 또는 '쓰기 → 포기'의 한 순서만 생긴다(잠금 순서: scope → 시도).
-        attempt_lock = threading.Lock()
-        abandoned = False
+        # 이 시도만의 범위. 개별 제한(15초)으로 이 시도를 포기해도 요청 전체(scope)는 살아 있을 수 있다(재시도·전체 30초).
+        # 포기한 시도의 작업 스레드는 DNS 등에 멈춘 채 남으므로, 나중에 풀려도 보내지 않게 이 시도를 취소한다.
+        # 포기는 쓰기를 기다리지 않는다(H7 5차: 첫 쓰기가 멈춰도 반환이 늦어지지 않음). 쓰는 중이면 연결을 닫아 끊는다.
+        attempt = CallScope(attempt_deadline, clock=self._clock)
+
+        def check_writing() -> None:
+            attempt.check()
+            if scope is not None:
+                scope.check()
 
         @contextmanager
         def gate():
-            with opened(), attempt_lock:
-                if abandoned:
-                    raise Cancelled("timeout")
-                if scope is not None:
-                    scope.ready()  # 확인(세션·문서)을 마친 지금, 그동안 들어온 취소·마감이 있으면 쓰지 않는다(H7 4차)
-                self.usage.add(requests=1)  # 실제로 보내는 요청만 센다
-                yield
+            check_writing()
+            release = self._reserve_attempt(purpose)  # DNS·연결 뒤, 문서 확인이 쓰는 DB 연결을 얻기 전에 처리한다.
+            started = False
+            try:
+                with opened(), ExitStack() as writing:
+                    writing.enter_context(attempt.writing())
+                    if scope is not None:
+                        writing.enter_context(scope.writing())
+                    check_writing()
+                    started = True
+                    self.usage.add(requests=1)
+                    yield
+            finally:
+                if not started and release is not None:
+                    release()
 
         def abandon() -> None:
-            nonlocal abandoned
-            with attempt_lock:
-                abandoned = True
+            attempt.cancel("timeout", wait=False)
 
-        transport = GatedTransport(self._transport, gate) if self._transport is not None else GuardedTransport(gate, self._ssl)
-        client = httpx.Client(transport=transport, timeout=timeout, follow_redirects=False)
+        scopes = (attempt,) if scope is None else (attempt, scope)
+        transport = (GatedTransport(self._transport, gate) if self._transport is not None
+                     else GuardedTransport(gate, self._ssl, check=check_writing, scopes=scopes))
+        client = httpx.Client(transport=transport, timeout=max(0.0, attempt.remaining()), follow_redirects=False)
         box: dict = {}
         done = threading.Event()
 
-        def close_later() -> None:
+        def wake() -> None:
             done.set()
-            threading.Thread(target=client.close, name="ai-close", daemon=True).start()
 
-        undo = scope.on_cancel(close_later) if scope is not None else (lambda: None)
+        undo = scope.on_cancel(wake) if scope is not None else (lambda: None)
+        attempt.on_cancel(wake)
 
         def work() -> None:
             try:
@@ -285,6 +301,8 @@ class GroqProvider:
                 box["error"] = _cancel_error(exc)  # 전송 경계에서 막혔다: 아무것도 보내지 않았다.
             except _Refused:
                 box["error"] = AIError("stale")
+            except AIError as exc:
+                box["error"] = exc
             except httpx.TimeoutException:
                 box["error"] = AIError("timeout")
             except httpx.HTTPError as exc:
@@ -300,25 +318,28 @@ class GroqProvider:
                 box["error"] = AIError("auth")
             finally:
                 done.set()
+                client.close()
 
         try:
             try:
                 self.pool.submit(work)
             except Busy:
                 logger.warning("ai_pool_full")
+                client.close()
                 raise AIError("unavailable") from None
-            finished = done.wait(timeout)
+            finished = done.wait(max(0.0, attempt.remaining()))
         finally:
             undo()
         if not finished or ("response" not in box and "error" not in box):
             abandon()  # 결과를 기다리지 않는 시도는 이후 처음 전송되지 않는다(마감·취소 확인보다 먼저)
-            threading.Thread(target=client.close, name="ai-close", daemon=True).start()
             if scope is not None:
                 scope.check()
+            if attempt_deadline == deadline:
+                # 이 대기는 전체 요청의 남은 시간을 모두 사용했다. 시계·타이머 오차로 새 작업을 만들지 않는다.
+                raise Cancelled("timeout")
             raise AIError("timeout")
         if scope is not None:
             scope.check()
-        client.close()
         if "error" in box:
             raise box["error"]
         return box["response"]

@@ -3,7 +3,7 @@ import copy
 import logging
 
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 
 from app.main import create_app
 from app.sessions import public_id
@@ -232,6 +232,7 @@ INVALID_CASES = {
 
 @pytest.mark.parametrize("name", list(INVALID_CASES))
 def test_invalid_conditions_rejected_without_echo(client, store, name):
+    assert client.post(SESSION).status_code == 204
     body = copy.deepcopy(VALID)
     body["workLocation"] = "합성비밀역"  # 값이 응답에 되돌아오지 않는지 확인용 표식
     INVALID_CASES[name](body)
@@ -239,10 +240,11 @@ def test_invalid_conditions_rejected_without_echo(client, store, name):
     assert r.status_code == 400, name
     assert r.json() == {"code": "INVALID_INPUT", "message": "입력한 내용을 확인해 주세요.", "retryable": False}
     assert "합성비밀역" not in r.text and "010-1234-5678" not in r.text and "script" not in r.text
-    assert store.count() == 0
+    assert store.count() == 1 and client.get(URL).json()["conditions"] is None
 
 
 def test_malformed_json_and_wrong_content_type(client):
+    assert client.post(SESSION).status_code == 204
     r = client.put(URL, content=b"{not json", headers={"Content-Type": "application/json"})
     assert r.status_code == 400 and r.json()["code"] == "INVALID_INPUT"
     r = client.put(URL, content=b"workLocation=x", headers={"Content-Type": "text/plain"})
@@ -299,6 +301,7 @@ USER_KEYS = ["010-1234-5678", "합성비밀키", "sk-synthetic-secret", "900101-
 @pytest.mark.parametrize("nested", [False, True], ids=["top", "nested"])
 @pytest.mark.parametrize("key", USER_KEYS, ids=["phone", "korean", "api-key", "rrn", "newline"])
 def test_debug_log_does_not_contain_user_json_keys(client, caplog, key, nested):
+    assert client.post(SESSION).status_code == 204
     caplog.set_level(logging.DEBUG)
     body = copy.deepcopy(VALID)
     (body["budget"] if nested else body)[key] = "합성값"
@@ -313,6 +316,7 @@ def test_debug_log_does_not_contain_user_json_keys(client, caplog, key, nested):
 
 
 def test_debug_log_keeps_schema_field_names_and_error_types(client, caplog):
+    assert client.post(SESSION).status_code == 204
     caplog.set_level(logging.DEBUG)
     body = copy.deepcopy(VALID)
     del body["housingType"]
@@ -325,6 +329,7 @@ def test_debug_log_keeps_schema_field_names_and_error_types(client, caplog):
 
 
 def test_debug_log_is_bounded_and_safe_for_many_keys_and_non_object_bodies(client, caplog):
+    assert client.post(SESSION).status_code == 204
     caplog.set_level(logging.DEBUG)
     body = copy.deepcopy(VALID) | {f"합성키{i}": i for i in range(500)}
     assert client.put(URL, json=body).status_code == 400

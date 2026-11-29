@@ -16,6 +16,7 @@
 """
 import logging
 import re
+import threading
 import time
 import unicodedata
 from collections.abc import Callable
@@ -237,11 +238,16 @@ class ImageAnalyzer:
             raise AIError("blocked") from None
         if not isinstance(redaction, Redaction) or not isinstance(redaction.image, OutboundImage):
             raise AIError("blocked")
-        scope.check()
-        payload = {"question": question}
-        if outbound_has_sensitive([{"content": question or ""}]):
-            raise AIError("blocked")
-        data = self._call(payload, redaction.image, scope)
+        try:
+            scope.check()
+            payload = {"question": question}
+            if outbound_has_sensitive([{"content": question or ""}]):
+                raise AIError("blocked")
+            data = self._call(payload, redaction.image, scope)
+        finally:
+            # 이 코드가 가진 외부 전송용 사본은 성공·실패·취소 모두 0으로 덮어쓴다(변경 가능한 버퍼일 때. bytes는 참조만 버린다).
+            if isinstance(redaction.image.data, bytearray):
+                redaction.image.data[:] = bytes(len(redaction.image.data))
         return self._build(data, Grounding(redaction.text_lines), district, masked or redaction.findings > 0)
 
     def _call(self, payload: dict, image: OutboundImage, scope: CallScope) -> dict:
@@ -253,18 +259,33 @@ class ImageAnalyzer:
             if timeout <= 0:
                 raise AIError("timeout")
             attempt_scope = CallScope(self._clock() + timeout, clock=self._clock)
-            undo = scope.on_cancel(lambda s=attempt_scope: s.cancel(scope.reason or "cancelled", wait=False))
+            woke = threading.Event()
+
+            def stop(s=attempt_scope, woke=woke) -> None:
+                s.cancel(scope.reason or "cancelled", wait=False)
+                woke.set()  # 결과를 기다리지 않고 바로 멈춘다(제공자가 늦게 끝나도 결과는 쓰지 않는다)
+
+            undo = scope.on_cancel(stop)
             error: AIError
+
+            def send(s=attempt_scope, t=timeout):
+                s.check()
+                return provider.analyze(prompt=PROMPT, payload=payload, image=image, schema=_SCHEMA, timeout=t, scope=s)
+
             try:
                 try:
-                    future = self._calls.submit(lambda s=attempt_scope, t=timeout: provider.analyze(
-                        prompt=PROMPT, payload=payload, image=image, schema=_SCHEMA, timeout=t, scope=s,
-                    ))
+                    future = self._calls.submit(send)
                 except Busy:
                     raise AIError("unavailable") from None
                 self.usage.attempts += 1
+                future.add_done_callback(lambda _f, woke=woke: woke.set())
                 try:
-                    data = future.result(timeout=timeout)
+                    woke.wait(timeout)
+                    if not future.done():
+                        if scope.reason is not None:
+                            raise Cancelled(scope.reason)
+                        raise FutureTimeout()
+                    data = future.result(timeout=0)
                 except FutureTimeout:
                     attempt_scope.cancel("timeout", wait=False)  # 늦게 끝나도 결과를 쓰지 않고, 아직 안 보냈으면 보내지 않는다
                     error = AIError("timeout")

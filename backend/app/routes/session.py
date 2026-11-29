@@ -1,10 +1,12 @@
 """익명 세션과 생활 조건(FR-006, UC-006, NFR-003).
 
 POST   /api/session             → 204. 살아 있는 세션이 없으면 새 세션을 만들고 쿠키를 준다(멱등, 개인정보 없음).
+                                   요청이 묶인 세션(X-MoveHome-Session)을 밝혔는데 그 세션이 끝났으면 새로 만들지 않고 401(C2 5차).
 GET    /api/session/conditions  → {conditions: LivingConditions | null}  (만료된 세션이면 401 SESSION_EXPIRED)
 PUT    /api/session/conditions  → 204. 살아 있는 세션에만 저장한다. 세션이 없거나 종료·만료됐으면 저장하지 않고 401 SESSION_EXPIRED.
 DELETE /api/session/conditions  → 204. 생활 조건만 지운다(대화 맥락은 유지).
-DELETE /api/session             → 204. 세션 전체(생활 조건·대화 맥락)를 지우고 쿠키를 없앤다. 진행 중인 상담 요청도 취소한다.
+DELETE /api/session             → 204. 세션 전체(생활 조건·대화 맥락)를 지우고 쿠키를 없앤다. 진행 중인 상담·사진 요청도 취소한다.
+                                   초기화 세대를 바꾼다(app/session_generation.py).
 
 쿠키 이름은 세션마다 다르다(`<session_cookie_name>_<공개 식별자>`). 응답은 자기 요청에 실린 끝난 세션의 쿠키만 이름으로 지우므로,
 늦게 도착한 응답이 그 사이 만들어진 새 세션의 쿠키를 지우거나 덮어쓰지 않는다.
@@ -30,6 +32,7 @@ from fastapi.responses import JSONResponse
 
 from app.errors import error_response
 from app.schemas import ConditionsResponse, LivingConditions
+from app.session_generation import request_generation, rotate_generation
 from app.sessions import MAX_STARTS_PER_REVOKE, Resolved, SessionStore, SessionStoreFull, is_public_id, is_start, is_token, public_id
 
 router = APIRouter(prefix="/api/session", tags=["session"])
@@ -102,13 +105,17 @@ def revoked_starts(request: Request) -> list[str]:
 def start_session(request: Request):
     start = request.headers.get(START_HEADER)
     try:
-        found = _store(request).start(session_tokens(request), start if is_start(start) else None)
+        found = _store(request).start(session_tokens(request), start if is_start(start) else None, expected_session(request),
+                                      generation=request_generation(request))
     except SessionStoreFull:
         # 기존 사용자의 생활 조건·대화를 지우지 않고 새 세션만 거부한다(잠시 뒤 다시 시도, 30분 미사용 세션이 정리되면 자리가 난다).
         return error_response(503, "SERVICE_UNAVAILABLE")
     if found.revoked:
         # 종료 전에 시작해 종료 뒤에 도착한 시작: 세션을 만들지도 돌려주지도 않는다(쿠키·다른 세션은 건드리지 않음).
         return identify(error_response(401, "SESSION_EXPIRED"), None)
+    if found.refused:
+        # 이 탭이 묶인 세션이 이미 끝났다(초기화·만료, C2 5차): 새 세션을 만들지 않는다. 탭은 끝난 세션을 알고 데이터를 지운다.
+        return finish(request, error_response(401, "SESSION_EXPIRED"), found)
     response = Response(status_code=204)
     if found.new_token:
         set_session_cookie(request, response, found.new_token)
@@ -128,7 +135,8 @@ def get_conditions(request: Request):
 
 @router.put("/conditions", status_code=204)
 def put_conditions(body: LivingConditions, request: Request):
-    found = _store(request).save_conditions(session_tokens(request), body.to_session(), expected_session(request))
+    found = _store(request).save_conditions(session_tokens(request), body.to_session(), expected_session(request),
+                                            generation=request_generation(request))
     response = Response(status_code=204) if found.data is not None else error_response(401, "SESSION_EXPIRED")
     return finish(request, response, found)
 
@@ -146,11 +154,12 @@ def delete_conditions(request: Request):
 def end_session(request: Request):
     tokens = session_tokens(request)
     # 종료 전에 시작해 아직 끝나지 않은 시작(다른 탭)을 먼저 무효화한다: 그 응답의 쿠키가 늦게 와도 쓸 수 없다(C2 4차).
+    generations = rotate_generation(request)
     revoked = _store(request).revoke_starts(revoked_starts(request))
     ended = [i for i in (_store(request).delete(token) for token in tokens) if i]
     response = Response(status_code=204)
     clear_session_cookies(request, response, tokens)
-    return identify(response, None, list(dict.fromkeys([*ended, *revoked])))
+    return identify(response, None, list(dict.fromkeys([*ended, *revoked, *generations])))
 
 
 @router.delete("/starts", status_code=204)

@@ -15,7 +15,7 @@ from pathlib import Path
 
 import psycopg
 import pytest
-from fastapi.testclient import TestClient
+from tests.session_client import SessionTestClient as TestClient
 from psycopg.rows import dict_row
 
 from app.config import Settings
