@@ -172,6 +172,19 @@ def _opt_str(value, limit: int) -> bool:
     return value is None or (isinstance(value, str) and len(value) <= limit)
 
 
+def normalize_output(data):
+    """유형에 맞지 않는 칸을 버린다(2026-11-29 실제 VLM: 안내문인데 쓰지 않는 waste 칸을 {category: unknown}으로 채움).
+    버리는 칸은 이 유형에서 쓰지 않는 값이므로 결과를 바꾸지 않는다. 형식·길이 검증은 valid_output이 그대로 한다."""
+    if not isinstance(data, dict) or data.get("imageType") not in ("notice", "waste", "unknown"):
+        return data
+    data = dict(data)
+    if data["imageType"] == "notice":
+        data["waste"] = None
+    elif data["imageType"] == "waste":
+        data["notice"] = None
+    return data
+
+
 def valid_output(data) -> bool:
     if not isinstance(data, dict) or set(data) != {"imageType", "readable", "notice", "waste"}:
         return False
@@ -395,6 +408,7 @@ class ImageAnalyzer:
                     logger.error("vision_provider_error type=%s", type(exc).__name__)
                     error = AIError("unavailable")
                 else:
+                    data = normalize_output(data)
                     if valid_output(data):
                         return data
                     error = AIError("bad_response")

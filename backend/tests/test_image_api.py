@@ -365,3 +365,12 @@ def test_waste_rules_unavailable_are_not_faked(make):
 def test_bad_district_or_query(make, district, query):
     response = send(make(SyntheticVLM(), SyntheticRedactor()), district=district, query=query)
     assert response.status_code == 400 and response.json()["code"] == "INVALID_INPUT"
+
+
+def test_unused_section_from_real_vlm_is_dropped_before_validation(make):
+    """실제 VLM(2026-11-29)이 안내문 응답에 쓰지 않는 waste 칸을 채워 보낸 형식: 그 칸만 버리고 안내문 결과는 그대로 쓴다."""
+    filled = dict(NOTICE) | {"waste": {"itemName": None, "category": "unknown"}}
+    vlm = SyntheticVLM(filled)
+    body = ok(send(make(vlm, SyntheticRedactor())))
+    assert body["imageType"] == "notice" and body["waste"] is None and body["notice"]["deadline"] == "2026년 12월 15일(화)까지"
+    assert len(vlm.calls) == 1  # 형식 오류로 다시 보내지 않는다
