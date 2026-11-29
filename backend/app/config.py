@@ -1,4 +1,5 @@
 """환경변수 기반 설정(NFR-007). 비밀 값은 코드·저장소에 두지 않고 .env 또는 실행 환경에서만 읽는다."""
+import os
 from functools import lru_cache
 from typing import Literal
 
@@ -7,7 +8,8 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", env_file_encoding="utf-8", extra="ignore")
+    # MOVEHOME_ENV_FILE로 읽을 env 파일을 바꿀 수 있다(시연: .env.demo). 지정하지 않으면 기존처럼 .env만 읽는다.
+    model_config = SettingsConfigDict(env_file=os.environ.get("MOVEHOME_ENV_FILE", ".env"), env_file_encoding="utf-8", extra="ignore")
 
     app_env: Literal["development", "test", "production"] = "development"
     log_level: str = "INFO"
