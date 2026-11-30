@@ -47,10 +47,14 @@ cd C:\movehome\movehome\backend
 ```powershell
 cd C:\movehome\movehome\frontend
 npm ci
-$env:VITE_USE_MOCK='false'; $env:VITE_API_BASE_URL='http://127.0.0.1:8000'; npm run dev
-# 지도: $env:VITE_KAKAO_MAP_JS_KEY='<카카오 JavaScript 키>' 를 같은 창에서 먼저 설정(없으면 지도 대신 목록만)
+$env:VITE_USE_MOCK='false'; $env:VITE_API_BASE_URL='http://localhost:8000'; npm run dev -- --port 5173 --strictPort
+# 지도 키는 frontend/.env.local의 VITE_KAKAO_MAP_JS_KEY(Git 제외)를 Vite가 자동으로 읽는다(없으면 지도 대신 목록만)
 ```
-브라우저: http://127.0.0.1:5173
+브라우저: **http://localhost:5173** (주소를 섞지 않는다)
+- 화면·API 호스트 이름을 모두 `localhost`로 맞춘다. `localhost` 화면 + `127.0.0.1` API는 다른 사이트라 SameSite=Lax 세션 쿠키가 차단되어 조건 저장이 401로 반복 실패한다.
+- 카카오 JavaScript 키에 등록된 웹 도메인은 `http://localhost:5173`뿐이다. `127.0.0.1:5173`·`localhost:5174`에서는 SDK가 `domain mismatched`로 거부되어 지도가 뜨지 않는다.
+- `--strictPort`: 5173이 사용 중이면 5174로 넘어가지 않고 종료한다(5174는 CORS·카카오 도메인 모두 불일치). 이때는 5173을 쓰는 이전 Vite를 먼저 끈다.
+- `VITE_USE_MOCK='false'`를 빼면 Mock 모드(MSW)로 뜬다.
 
 ## 5. 관리자(선택, 격리 환경 권장)
 ```powershell
@@ -64,7 +68,7 @@ $env:VITE_USE_MOCK='false'; $env:VITE_API_BASE_URL='http://127.0.0.1:8000'; npm 
 # B가 .env.ai-verify에 DATABASE_URL(.env.demo와 같은 값)·GROQ_API_KEY를 직접 입력하고,
 # Groq 콘솔 Data Controls에서 ZDR을 켠 뒤 AI_ZERO_RETENTION_CONFIRMED=true, APPROVE_GROQ_TEXT=yes
 .venv\Scripts\python scripts\ai_verify.py check   # 가드 검사(값 비출력)
-.venv\Scripts\python scripts\ai_verify.py serve   # 127.0.0.1:8010
+.venv\Scripts\python scripts\ai_verify.py serve   # 127.0.0.1:8010 (프론트는 VITE_API_BASE_URL='http://localhost:8010', 브라우저 http://localhost:5173)
 .venv\Scripts\python scripts\ai_verify.py eval intent   # AI-REQ-05(40회 이상 호출)
 .venv\Scripts\python scripts\ai_verify.py eval notice   # AI-REQ-04(APPROVE_GROQ_VISION·IMAGE_EXTERNAL_APPROVED 필요, 합성 이미지만)
 .venv\Scripts\python scripts\ai_verify.py eval rag      # AI-REQ-01(승인 문서 색인 필요)

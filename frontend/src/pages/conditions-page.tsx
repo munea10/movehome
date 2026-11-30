@@ -304,7 +304,7 @@ export function ConditionsPage() {
             </ul>
             <p className="mt-4 flex items-start gap-2 text-sm leading-relaxed text-ink-muted">
               <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-dusty" />
-              동네 추천은 저장한 조건 전체를 사용해요. 지원 혜택 화면에는 저장한 구·군, 연령대, 가구 형태가 자동으로 채워지고, 사진 배출 안내에는 저장한 구·군을 써요. 추천·혜택 결과는 아직 실제 데이터와 연결되지 않았어요.
+              동네 추천은 저장한 조건 전체를 사용해요. 지원 혜택 화면에는 저장한 구·군, 연령대, 가구 형태가 자동으로 채워지고, 사진 배출 안내에는 저장한 구·군을 써요.{(isMockEnabledFor('neighborhoods') || isMockEnabledFor('benefits')) && ' 추천·혜택 결과는 개발용 예시 데이터예요.'}
             </p>
             {unchanged && (
               <div className="mt-4 flex flex-col gap-2 sm:flex-row">
