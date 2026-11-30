@@ -94,7 +94,7 @@ def household_in(text: str) -> str | None:
 # ── 응답 ───────────────────────────────────────────────────
 
 from app.chat_places import (  # noqa: E402
-    REFERENCE, SCHOOL_RADIUS_M, DongIndex, RuleClassifier, dong_answer, place_candidates, recommend_answer, resolve_reference,
+    REFERENCE, SCHOOL_RADIUS_M, DongIndex, RuleClassifier, dong_answer, place_candidates, resolve_reference,
     school_answer, school_levels, source_list, today_kst,
 )
 
@@ -108,6 +108,7 @@ class Reply:
     clarify: str | None = None  # 확인 필요: district | ageGroup | householdType | conditions(생활 조건 미저장) | location(위치 이름 없음)
     no_source: bool = False  # 조건은 갖췄지만 질문 주제에 맞는 공공 자료 근거가 없다(혜택 근거 검색, 팀 합의 전 확장)
     classifier: str = "llm"  # 의도 분류 방식: llm | rule(AI 제공자가 없는 내부 시연의 낱말 규칙, 팀 합의 전 확장)
+    guide: str | None = None  # 전용 화면 안내: neighborhoods | benefits(결과를 만들지 않고 화면 이동만 안내, 팀 합의 전 확장)
 
     def body(self, message_id: str | None = None) -> dict:
         """message_id: 피드백용 서명 답변 ID(app.feedback). 없으면 서명 없는 ID(피드백을 받지 않음)."""
@@ -121,11 +122,52 @@ class Reply:
             body["noEvidenceReason"] = "no_source"
         if self.classifier != "llm":
             body["classifier"] = self.classifier
+        if self.guide:
+            body["guide"] = self.guide
         return body
 
 
 def no_evidence(intent: str, clarify: str | None = None) -> Reply:
     return Reply(intent, None, [], clarify=clarify)
+
+
+# ── 전용 화면 안내(동네 추천·지원 혜택) ─────────────────────────
+# 의도 분류가 동네·혜택으로 정한 탐색 질문은 상담에서 결과를 만들지 않고 전용 화면을 안내한다(정해진 문구, 추가 AI 호출 없음).
+GUIDE_ANSWER = {
+    "neighborhood": ("직장 위치, 주거 예산, 선호 시설에 맞는 동네를 찾고 계시군요! 동네 추천 서비스를 이용하시면 실제 전월세 실거래 자료와 "
+                     "교통 정보를 기반으로 맞춤 동네를 추천받을 수 있어요. 생활 조건을 아직 저장하지 않았다면 먼저 입력하도록 안내해 드려요."),
+    "benefit": ("받을 수 있는 공공서비스 혜택을 찾고 계시군요! 지원 혜택 서비스를 이용하시면 거주 지역, 연령대, 가구 형태에 맞는 "
+                "지원 사업과 신청 방법을 확인할 수 있어요."),
+}
+_GUIDE_ROUTE = {"neighborhood": "neighborhoods", "benefit": "benefits"}
+# 특정 혜택의 세부 사항을 묻는 질문(기존 조회·근거 답변 유지)
+_BENEFIT_DETAIL = re.compile(r"신청|기한|마감|언제까지|서류|준비물|자격|얼마|금액|문의|연락처|전화")
+# 대상 집단만 말한 탐색 질문의 낱말(구체적인 혜택 주제가 아니다)
+_BENEFIT_GROUPS = frozenset(
+    "청년 청년층 대학생 대학원생 학생 청소년 신혼부부 신혼 예비부부 부부 어르신 노인 장애인 임산부 임신부 다자녀 한부모 "
+    "직장인 사회초년생 아동 저소득 전입자 내가 맞춤 공공서비스".split()
+)
+
+
+def guide_reply(intent: str) -> Reply:
+    return Reply(intent, GUIDE_ANSWER[intent], [], guide=_GUIDE_ROUTE[intent])
+
+
+def _benefit_explore(text: str) -> bool:
+    """구·군·나이·세부 사항·구체적 주제 없이 받을 수 있는 혜택을 찾는 질문인지."""
+    if analyze(text).districts or age_group_in(text) or _BENEFIT_DETAIL.search(text):
+        return False
+    return not (benefit_rag.topic_words(text) - _BENEFIT_GROUPS)
+
+
+def benefit_guide(query: str, history: Sequence[HistoryTurn]) -> bool:
+    """혜택 탐색 질문이고, 이전 대화에서 조회 조건(구·군·나이·가구)을 밝힌 적이 없을 때만 안내한다(기존 후속 질문 처리 유지)."""
+    if not _benefit_explore(query):
+        return False
+    return not any(
+        not _benefit_explore(t.query) and (analyze(t.query).districts or age_group_in(t.query) or household_in(t.query))
+        for t in history
+    )
 
 
 class Stale(Exception):
@@ -253,6 +295,8 @@ class ChatService:
                 return no_evidence("settlement", clarify)
             return self._settlement(query, search or query, history, chosen or None, scope, guard)
         if intent == "benefit":
+            if benefit_guide(query, history):
+                return guide_reply("benefit")
             return self._benefit(query, history, regions, previous, conditions, scope, guard)
         if intent == "neighborhood":
             return self._neighborhood(search or resolved, conditions, scope, guard)
@@ -286,27 +330,15 @@ class ChatService:
                 if len({d.name for d in named}) < len(named) and not regions.districts:
                     return no_evidence("neighborhood", "district")  # 같은 이름의 행정동이 여러 구·군에 있다
                 codes = list(dict.fromkeys(d.code for d in named))[:3]
-                sources = self._places(conn)
-                if codes:
-                    result = nb.compare(codes, conditions(), sources)
-                    entries = []
-                    for rank, entry in enumerate(result["items"], 1):
-                        entry["sources"] = source_list(conn, entry.pop("sourceIds"))
-                        entries.append(entry | {"rank": rank, "reason": dong_answer(entry)})
-                    answer = "\n".join(e["reason"] for e in entries)
-                else:
-                    saved = conditions()
-                    if not saved:
-                        return no_evidence("neighborhood", "conditions")
-                    result = nb.recommend(saved, sources)
-                    entries = []
-                    for rank, item in enumerate(result["items"], 1):
-                        entry = nb.item_json(item, result["missing"], rank)
-                        entry["sources"] = source_list(conn, nb.source_ids([item]))
-                        entries.append(entry)
-                    notes = [nb.MISSING_NOTES[m] for m in result["missing"] if m in nb.MISSING_NOTES]
-                    notes += [nb.APPROXIMATE_NOTE] if result.get("approximate") else []
-                    answer = recommend_answer(entries, notes)
+                if not codes:
+                    # 특정 동네가 없는 추천·탐색 질문: 상담에서 추천 결과를 만들지 않고 동네 추천 화면을 안내한다.
+                    return guide_reply("neighborhood")
+                result = nb.compare(codes, conditions(), self._places(conn))
+                entries = []
+                for rank, entry in enumerate(result["items"], 1):
+                    entry["sources"] = source_list(conn, entry.pop("sourceIds"))
+                    entries.append(entry | {"rank": rank, "reason": dong_answer(entry)})
+                answer = "\n".join(e["reason"] for e in entries)
         except nb.RecommendUnavailable:
             return no_evidence("neighborhood")
         self._check(scope, guard)

@@ -11,9 +11,31 @@ const ACTIONS = {
   school: { text: '동네 주변 학교 정보는 학교 정보 화면에서 확인할 수 있어요.', label: '학교 정보 보기', route: ROUTES.schools },
 } as const
 
+// 전용 화면 안내 답변(guide)의 이동 버튼. 자동 이동하지 않고 사용자가 누를 때만 이동한다(대화·생활 조건은 그대로 남는다).
+const GUIDES = {
+  neighborhoods: { label: '동네 추천 바로가기', route: ROUTES.neighborhoods },
+  benefits: { label: '지원 혜택 바로가기', route: ROUTES.benefits },
+} as const
+
 export function IntentAction({ response }: { response: ChatReply }) {
   if (response.noEvidence) return null
   const { intent } = response
+  if (response.guide) {
+    const guide = GUIDES[response.guide]
+    return (
+      <div className="mt-4 rounded-xl border border-line bg-sky-50/70 p-4">
+        <Link to={guide.route.path} className={buttonVariants({ size: 'md' })}>
+          {guide.label} <ArrowRight aria-hidden className="size-4" />
+        </Link>
+        {response.guide === 'benefits' && (
+          <p className="mt-3 flex items-start gap-2 text-[13px] text-ink-muted">
+            <Info aria-hidden className="mt-0.5 size-4 shrink-0 text-coral-ink" />
+            자격 충족 여부는 소관 기관에서 최종 확인해야 해요.
+          </p>
+        )}
+      </div>
+    )
+  }
   if (intent !== 'neighborhood' && intent !== 'benefit' && intent !== 'school') return null
   const action = ACTIONS[intent]
 

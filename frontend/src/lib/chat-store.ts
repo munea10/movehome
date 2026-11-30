@@ -249,6 +249,7 @@ function safeReply(response: ChatResponse): ChatReply {
     ...(response.clarify ? { clarify: response.clarify } : {}),
     ...(response.noEvidenceReason === 'no_source' ? { noEvidenceReason: 'no_source' as const } : {}),
     ...(response.classifier === 'rule' ? { classifier: 'rule' as const } : {}),
+    ...(response.guide ? { guide: response.guide } : {}),
     ...(response.intent === 'benefit' && response.result && response.result.items.length <= 3
       ? { benefitLinks: response.result.items.map((item) => ({ id: item.id, title: maskChatText(item.title) })) }
       : {}),

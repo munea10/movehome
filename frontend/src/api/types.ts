@@ -228,8 +228,13 @@ export type ChatResponse = MockMeta & {
   /** 조건은 갖췄지만 질문 주제에 맞는 공공 자료 근거가 없음(근거 없음 응답에만, 팀 합의 전 확장) */
   noEvidenceReason?: 'no_source'
 } & (
-  | (GroundedAnswer & ChatIntentResult)
-  | (NoEvidence & { intent: Intent; result: null })
+  | ((GroundedAnswer & ChatIntentResult) & { guide?: never })
+  | (NoEvidence & { intent: Intent; result: null; guide?: never })
+  /** 전용 화면 안내: 특정 대상이 없는 동네·혜택 탐색 질문에 결과 대신 정해진 안내 문구와 이동 버튼(팀 합의 전 확장) */
+  | ({ noEvidence: false; answer: string; sources: Source[]; result: null } & (
+      | { intent: 'neighborhood'; guide: 'neighborhoods' }
+      | { intent: 'benefit'; guide: 'benefits' }
+    ))
 )
 
 export type NoticeSummary = {

@@ -30,6 +30,18 @@ test('상담: 생활 조건·위치 되묻기와 규칙 분류 표시를 받고,
   assert.equal(chat.isValidChatResponse(noEvidence({ classifier: 'keyword' })), false)
 })
 
+test('상담: 전용 화면 안내(guide)는 해당 의도·결과 없음일 때만 받는다', () => {
+  const guide = (extra) => ({ messageId: 'msg_g1', intent: 'neighborhood', guide: 'neighborhoods', noEvidence: false, answer: '동네 추천 화면 안내', sources: [], result: null, ...extra })
+  assert.equal(chat.isValidChatResponse(guide({})), true)
+  assert.equal(chat.isValidChatResponse(guide({ intent: 'benefit', guide: 'benefits', classifier: 'rule' })), true)
+  assert.equal(chat.isValidChatResponse(guide({ guide: 'benefits' })), false) // 의도와 이동 화면이 다르면 거부
+  assert.equal(chat.isValidChatResponse(guide({ intent: 'school', guide: 'schools' })), false)
+  assert.equal(chat.isValidChatResponse(guide({ result: { neighborhoods: [] } })), false) // 안내에 결과를 섞지 않는다
+  assert.equal(chat.isValidChatResponse(guide({ noEvidence: true, answer: null })), false)
+  assert.equal(chat.isValidChatResponse(guide({ answer: ' ' })), false)
+  assert.equal(chat.isValidChatResponse(guide({ guide: '__proto__' })), false)
+})
+
 test('상담: 동네 의도의 실제 결과(행정동 1곳 정보)를 받는다', () => {
   const entry = { id: '2623010100', rank: 1, name: '합성1동', district: '부산진구', center: { lat: 35.1, lng: 129.0 }, reason: '부산진구 합성1동 정보예요.',
     rent: { avgMonthly: 46, avgDeposit: 1913 }, station: { name: '합성', line: '1호선', distanceM: 190 }, facilityCounts: null,

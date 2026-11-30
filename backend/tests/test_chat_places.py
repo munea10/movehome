@@ -87,30 +87,40 @@ def save(client, sid):
     assert client.put("/api/session/conditions", json=CONDITIONS, headers={H: sid}).status_code == 204
 
 
-def test_neighborhood_intent_needs_saved_conditions_then_recommends(rule_client):
+def assert_neighborhood_guide(body):
+    assert body["intent"] == "neighborhood" and body["guide"] == "neighborhoods" and body["noEvidence"] is False
+    assert body["answer"].startswith("직장 위치, 주거 예산, 선호 시설에 맞는 동네를 찾고 계시군요!")
+    assert body["sources"] == [] and body["result"] is None and "clarify" not in body
+
+
+@pytest.mark.parametrize("query", ["살기 좋은 동네 추천해줘", "보증금 500만 원에 월세 40만 원인 동네 찾아줘.", "아이 키우기 좋은 부산 동네 추천해 줘."])
+def test_neighborhood_exploration_guides_to_screen_with_or_without_conditions(rule_client, query):
+    """특정 동네가 없는 추천 질문: 상담에서 추천을 만들지 않고 동네 추천 화면을 안내한다. 저장한 생활 조건은 그대로다."""
     sid = start(rule_client)
-    first = ask(rule_client, "살기 좋은 동네 추천해줘", sid=sid).json()
-    assert first["intent"] == "neighborhood" and first["noEvidence"] is True and first["clarify"] == "conditions"
+    first = ask(rule_client, query, sid=sid).json()
+    assert_neighborhood_guide(first)
     assert first["classifier"] == "rule"
     save(rule_client, sid)
-    body = ask(rule_client, "살기 좋은 동네 추천해줘", sid=sid).json()
-    items = body["result"]["neighborhoods"]
-    assert body["noEvidence"] is False and len(items) == 3 and [n["rank"] for n in items] == [1, 2, 3]
-    assert body["sources"] and all(n["reason"] and n["sources"] for n in items)
-    assert items[0]["name"] in body["answer"] and "추천" in body["answer"]
+    assert_neighborhood_guide(ask(rule_client, query, sid=sid).json())
+    assert rule_client.get("/api/session/conditions", headers={H: sid}).json()["conditions"]["workLocation"] == CONDITIONS["workLocation"]
 
 
 def test_named_dong_and_follow_up_reference(rule_client):
     sid = start(rule_client)
     save(rule_client, sid)
-    first = ask(rule_client, "동네 추천해줘", sid=sid).data
+    first = ask(rule_client, f"{DONGS[0].name} 살기 어때?", sid=sid).data
     top = first["result"]["neighborhoods"][0]
+    assert "guide" not in first and top["id"] == DONGS[0].code
     follow = ask(rule_client, "거기 월세는 어때?", first, sid).json()
-    assert follow["intent"] == "neighborhood" and follow["noEvidence"] is False
+    assert follow["intent"] == "neighborhood" and follow["noEvidence"] is False and "guide" not in follow
     [entry] = follow["result"]["neighborhoods"]
     assert entry["id"] == top["id"] and "월세 실거래 평균" in follow["answer"] and entry["rank"] == 1
     named = ask(rule_client, f"{DONGS[1].name} 월세 시세 알려줘", sid=sid).json()
     assert named["result"]["neighborhoods"][0]["id"] == DONGS[1].code
+    guided = ask(rule_client, "동네 추천해줘", sid=sid).data
+    assert_neighborhood_guide(guided)
+    nothing = ask(rule_client, "거기 월세는 어때?", guided, sid).json()  # 안내 답에는 가리킬 동네가 없다
+    assert_neighborhood_guide(nothing)
 
 
 def test_settlement_without_ai_is_unavailable_not_guessed(rule_client):
@@ -158,4 +168,5 @@ def test_llm_intent_also_reaches_the_neighborhood_feature(db_conn, pg_schema):
         sid = start(client)
         save(client, sid)
         body = ask(client, "어디 살면 좋을까?", sid=sid).json()
-    assert body["intent"] == "neighborhood" and len(body["result"]["neighborhoods"]) == 3 and "classifier" not in body
+    assert_neighborhood_guide(body)
+    assert "classifier" not in body

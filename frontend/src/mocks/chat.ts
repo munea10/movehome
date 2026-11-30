@@ -10,6 +10,10 @@ import { benefitPreview, neighborhoodPreview } from '@/components/home/preview-d
 // 맛집/날씨/주식 → other(근거 없음), '근거없음' → settlement 근거 없음, '오류시험' → 503, '지연시험' → 응답 없음.
 
 const EXAMPLE_NOTE = '개발용 예시 답변이에요. 실제 공공 문서를 검색한 결과가 아니며, 실제 서비스에서는 근거 자료와 함께 답해요.'
+const GUIDE_ANSWER = {
+  neighborhood: '직장 위치, 주거 예산, 선호 시설에 맞는 동네를 찾고 계시군요! 동네 추천 서비스를 이용하시면 실제 전월세 실거래 자료와 교통 정보를 기반으로 맞춤 동네를 추천받을 수 있어요. 생활 조건을 아직 저장하지 않았다면 먼저 입력하도록 안내해 드려요.',
+  benefit: '받을 수 있는 공공서비스 혜택을 찾고 계시군요! 지원 혜택 서비스를 이용하시면 거주 지역, 연령대, 가구 형태에 맞는 지원 사업과 신청 방법을 확인할 수 있어요.',
+} as const
 
 // 링크는 실제 존재하는 부산시 누리집 첫 화면만 쓴다. 답변의 실제 근거가 아니라 링크 표시 확인용이다.
 const MOCK_SOURCES: Source[] = [
@@ -35,10 +39,16 @@ function buildResponse(query: string): ChatResponse {
     return { ...base, intent, noEvidence: true, answer: null, sources: [], result: null }
   }
   const grounded = { ...base, noEvidence: false as const, sources: MOCK_SOURCES }
+  // 실제 서버와 같은 화면 안내(문구는 백엔드 app/chat.py GUIDE_ANSWER와 같다). 특정 동 이름·혜택 세부 질문만 예시 결과로 답한다.
+  const guide = { ...base, noEvidence: false as const, sources: [], result: null }
   switch (intent) {
     case 'neighborhood':
+      if (!/[가-힣]+\d*동(?!네)/.test(query)) return { ...guide, intent, guide: 'neighborhoods', answer: GUIDE_ANSWER.neighborhood }
       return { ...grounded, intent, answer: `(예시) 동네 추천 의도로 분류된 질문이에요. ${EXAMPLE_NOTE}`, result: { neighborhoods: neighborhoodPreview.neighborhoods } }
     case 'benefit':
+      if (!/신청|기한|마감|언제까지|서류|준비물|자격|얼마|금액|문의|연락처|전화|[가-힣]+구|\d+\s*(세|살)/.test(query)) {
+        return { ...guide, intent, guide: 'benefits', answer: GUIDE_ANSWER.benefit }
+      }
       return { ...grounded, intent, answer: `(예시) 혜택 조회 의도로 분류된 질문이에요. ${EXAMPLE_NOTE}`, result: { items: benefitPreview.items, isCityWideFallback: false } }
     case 'school':
       return { ...grounded, intent, answer: `(예시) 학교 조회 의도로 분류된 질문이에요. ${EXAMPLE_NOTE}`, result: { schools: [] } }

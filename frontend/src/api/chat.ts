@@ -17,9 +17,18 @@ function isSource(source: unknown): source is Source {
   )
 }
 
+const GUIDE_INTENT: Record<string, string> = { neighborhoods: 'neighborhood', benefits: 'benefit' }
+
+/** 전용 화면 안내 응답: 해당 의도의 정해진 이동만, 결과 없음(출처는 없을 수 있음). */
+function isValidGuide({ guide, intent, noEvidence, answer, sources, result }: Record<string, unknown>): boolean {
+  return isString(guide) && GUIDE_INTENT[guide] === intent && noEvidence === false && isString(answer) && answer.trim().length > 0 &&
+    Array.isArray(sources) && sources.every(isSource) && result === null
+}
+
 function hasValidAnswer(body: Record<string, unknown>, allowMissingSourceLink: boolean): boolean {
   const { noEvidence, answer, sources } = body
   if (!Array.isArray(sources)) return false
+  if (body.guide !== undefined) return isValidGuide(body)
   if (noEvidence === true) return answer === null && sources.length === 0
   return noEvidence === false && typeof answer === 'string' && answer.trim().length > 0 &&
     sources.every(isSource) && (allowMissingSourceLink || sources.some((source) => typeof source.url === 'string'))
@@ -58,7 +67,8 @@ function isSchool(value: unknown): boolean {
     (center === null || isCenter(center))
 }
 
-function hasValidIntentResult({ intent, noEvidence, result }: Record<string, unknown>): boolean {
+function hasValidIntentResult({ intent, noEvidence, result, guide }: Record<string, unknown>): boolean {
+  if (guide !== undefined) return result === null && (intent === 'neighborhood' || intent === 'benefit')
   switch (intent) {
     case 'settlement':
     case 'other':

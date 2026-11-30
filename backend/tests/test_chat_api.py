@@ -408,7 +408,11 @@ def test_quote_from_other_district_is_impossible(api, ai):
 def test_unimplemented_intents_have_no_fake_result(api, ai, intent):
     ai.intent = {"intent": intent, "search_query": ""}
     body = ok(ask(api, "합성 질문"))
-    assert body["intent"] == intent and no_evidence(body) and body["result"] is None and ai.purposes() == ["intent"]
+    assert body["intent"] == intent and body["result"] is None and ai.purposes() == ["intent"]
+    if intent == "neighborhood":  # 특정 동네가 없는 질문은 결과 대신 동네 추천 화면 안내(가짜 결과 없음)
+        assert body["guide"] == "neighborhoods" and body["sources"] == [] and body["noEvidence"] is False
+    else:
+        assert no_evidence(body) and "guide" not in body
 
 
 @pytest.mark.parametrize("bad", [{"intent": "hack", "search_query": ""}, {"intent": None, "search_query": ""}, {"search_query": "x"}, {"intent": "settlement", "search_query": 1}, {}])
@@ -439,14 +443,54 @@ def test_benefit_uses_existing_structured_search(api, ai, benefits):
 
 def test_benefit_uses_saved_conditions_and_never_guesses(api, ai, benefits):
     ai.intent = {"intent": "benefit", "search_query": ""}
-    for query in ("받을 수 있는 혜택 알려줘", "동래구 혜택", "25세 혜택", "청년 혜택"):
+    for query in ("동래구 혜택", "25세 혜택", "혜택 신청 방법 알려줘"):
         assert no_evidence(ok(ask(api, query)))
     body = ok(ask(api, "동래구나 서구 25세 1인 가구 혜택"))
     assert no_evidence(body) and body["clarify"] == "district"  # 두 곳이면 정하지 않고 묻는다
     api.post("/api/session")
     api.put("/api/session/conditions", json=CONDITIONS)
-    assert "동래구, 19~34세, 1인 가구" in ok(ask(api, "받을 수 있는 혜택 알려줘"))["answer"]
+    assert "동래구, 19~34세, 1인 가구" in ok(ask(api, "혜택 신청 방법 알려줘"))["answer"]
     assert "서구, 50~64세, 부부·커플" in ok(ask(api, "서구 60세 부부 혜택"))["answer"]
+
+
+GUIDE_BENEFIT = ("부산 청년 지원금 알려줘", "내가 받을 수 있는 혜택 있어?", "대학생이 받을 수 있는 지원 혜택 알려줘", "신혼부부 지원 정책 찾아줘",
+                 "받을 수 있는 혜택 알려줘", "청년 혜택")
+
+
+@pytest.mark.parametrize("saved", [False, True])
+def test_benefit_exploration_guides_to_benefit_screen_without_results(api, ai, benefits, saved):
+    """혜택 탐색 질문: 목록을 만들지 않고 지원 혜택 화면을 안내한다(의도 분류 1회 외 추가 AI 호출 없음, 저장 조건 유지)."""
+    ai.intent = {"intent": "benefit", "search_query": ""}
+    sid = start(api)
+    if saved:
+        assert api.put("/api/session/conditions", json=CONDITIONS, headers={H: sid}).status_code == 204
+    for query in GUIDE_BENEFIT:
+        ai.calls.clear()
+        body = ok(ask(api, query, headers={H: sid}))
+        assert body["intent"] == "benefit" and body["guide"] == "benefits" and body["noEvidence"] is False
+        assert body["answer"].startswith("받을 수 있는 공공서비스 혜택을 찾고 계시군요!") and body["sources"] == [] and body["result"] is None
+        assert ai.purposes() == ["intent"], query
+    stored = api.get("/api/session/conditions", headers={H: sid}).json()["conditions"]
+    assert (stored is not None) is saved and (not saved or stored["district"] == "동래구")
+
+
+@pytest.mark.parametrize("query", ["해운대구 30세 1인 가구 출산 축하금 있어?", "청년 월세 지원 신청 방법 알려줘", "부산 청년 지원금 신청 기한은?",
+                                   "동래구 25세 1인 가구 혜택"])
+def test_specific_or_detail_benefit_questions_keep_existing_flow(api, ai, benefits, query):
+    ai.intent = {"intent": "benefit", "search_query": ""}
+    body = ok(ask(api, query))
+    assert "guide" not in body
+
+
+def test_benefit_follow_up_after_explicit_conditions_is_not_redirected(api, ai, benefits):
+    ai.intent = {"intent": "benefit", "search_query": ""}
+    sid = start(api)
+    one = turn(api, "동래구 25세 1인 가구 혜택", sid=sid)
+    two = turn(api, "받을 수 있는 혜택 알려줘", one, sid)  # 이전 대화에서 밝힌 조건을 이어 쓴다(기존 후속 질문 처리)
+    assert "guide" not in two and "동래구, 19~34세, 1인 가구" in two["answer"]
+    guided = turn(api, "청년 혜택", sid=sid)
+    follow = turn(api, "그럼 60세면요?", guided, sid)  # 안내 뒤의 후속 질문은 기존 조회 흐름(나이만 있으면 조건 확인)
+    assert "guide" not in follow and no_evidence(follow)
 
 
 @pytest.mark.parametrize("query", ["서울 중구 25세 1인 가구 혜택", "강남구 청년 1인 가구 25세 지원금", "서울 중구 25세 1인 가구 혜택 - 부산은행 이용 중",
